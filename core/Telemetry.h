@@ -132,4 +132,49 @@ private:
     Stripe stripes_[NumStripes]{};
 };
 
+// Trivial-destructible (POD) thread-local batcher that coalesces hot-path increments
+// before flushing into StripedCounters every `BatchSize` calls or on turn change.
+// Zero TLS destructors -> safe across DLL unload/reload with long-lived TBB workers.
+template <size_t BatchSize = 32>
+struct PodPlotBatch {
+    static_assert((BatchSize & (BatchSize - 1)) == 0 && BatchSize >= 2, "BatchSize must be power of 2");
+    uint32_t generation;
+    int32_t turn;
+    int64_t calls;
+    int64_t matched;
+    int64_t ticks;
+
+    template <size_t NumCounters, size_t NumStripes>
+    inline void Record(uint32_t curGen, int32_t curTurn, bool isMatched, int64_t dtTicks,
+                       StripedCounters<NumCounters, NumStripes>& dst,
+                       size_t idxCalls, size_t idxTicks, size_t idxMatched) {
+        if (generation != curGen) {
+            generation = curGen;
+            turn = curTurn;
+            calls = 0;
+            matched = 0;
+            ticks = 0;
+        } else if (turn != curTurn && calls > 0) {
+            Flush(dst, idxCalls, idxTicks, idxMatched);
+            turn = curTurn;
+        }
+        ++calls;
+        ticks += dtTicks;
+        if (isMatched) ++matched;
+        if ((calls & static_cast<int64_t>(BatchSize - 1)) == 0) {
+            Flush(dst, idxCalls, idxTicks, idxMatched);
+        }
+    }
+
+    template <size_t NumCounters, size_t NumStripes>
+    inline void Flush(StripedCounters<NumCounters, NumStripes>& dst,
+                      size_t idxCalls, size_t idxTicks, size_t idxMatched) {
+        if (calls == 0) return;
+        dst.AddBatch3(idxCalls, calls, idxTicks, ticks, idxMatched, matched);
+        calls = 0;
+        matched = 0;
+        ticks = 0;
+    }
+};
+
 }  // namespace civ6perf

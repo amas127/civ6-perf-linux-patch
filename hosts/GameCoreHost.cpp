@@ -94,7 +94,7 @@ extern "C" __declspec(dllexport) int OnLoad(HookContext* ctx) {
         return 0;
     }
 
-    g_log.Open(ResolveLogPath(), g_api->Log);
+    g_log.Open(ResolveLogPath(), g_api->Log, /*truncate=*/false);
     const std::wstring iniPath = ResolveConfigPath();
     g_cfg = iniPath.empty() ? Config{} : Config::LoadFile(iniPath);
     g_mux.Init(&MuxInstallHook, &MuxPatch, &MuxUnpatch);
@@ -184,6 +184,7 @@ extern "C" __declspec(dllexport) void OnUnload() {
     g_states.clear();
     g_modules.clear();
     g_log.FileLine("==== %s unloaded ====", kHostName);
+    g_log.Close();
 }
 
 extern "C" __declspec(dllexport) void OnMessage(const char* topic, const void* data, size_t len) {

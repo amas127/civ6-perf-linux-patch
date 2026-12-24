@@ -1,5 +1,6 @@
 #include "core/Config.h"
 #include "core/HookMux.h"
+#include "core/Logger.h"
 #include "core/Module.h"
 #include "core/Platform.h"
 #include "core/TargetVerify.h"
@@ -8,7 +9,10 @@
 #include <cassert>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <string>
+#include <thread>
+#include <type_traits>
 #include <vector>
 
 using namespace civ6perf;
@@ -206,12 +210,96 @@ static void TestStripedCounters() {
     printf("PASS: TestStripedCounters\n");
 }
 
+static void TestPodPlotBatch() {
+    static_assert(std::is_trivially_destructible_v<PodPlotBatch<32>>,
+                  "PodPlotBatch must be trivially destructible for DLL unload safety");
+    StripedCounters<3, 16> sc;
+    sc.Reset();
+    PodPlotBatch<32> b{};
+
+    // 31 calls -> still buffered locally (0 atomic flushes yet)
+    for (int i = 0; i < 31; ++i) {
+        b.Record(1, 10, (i % 2) == 0, 100, sc, 0, 1, 2);
+    }
+    assert(sc.Peek(0) == 0);
+    // 32nd call triggers batch flush
+    b.Record(1, 10, false, 100, sc, 0, 1, 2);
+    assert(sc.Peek(0) == 32);
+    assert(sc.Peek(1) == 3200);
+    assert(sc.Peek(2) == 16);
+
+    // 5 calls on turn 10, then 1 call on turn 11 -> turn change flushes the 5 calls
+    for (int i = 0; i < 5; ++i) b.Record(1, 10, true, 50, sc, 0, 1, 2);
+    assert(sc.Peek(0) == 32);
+    b.Record(1, 11, false, 70, sc, 0, 1, 2);
+    assert(sc.Peek(0) == 37);
+    assert(sc.Peek(1) == 3450);
+    assert(sc.Peek(2) == 21);
+
+    // Explicit flush flushes the pending turn-11 call
+    b.Flush(sc, 0, 1, 2);
+    assert(sc.Peek(0) == 38);
+    assert(sc.Peek(1) == 3520);
+
+    // Generation bump resets stale local state cleanly
+    b.Record(1, 11, true, 10, sc, 0, 1, 2);
+    sc.Reset();
+    b.Record(2, 1, false, 20, sc, 0, 1, 2);
+    b.Flush(sc, 0, 1, 2);
+    assert(sc.Peek(0) == 1 && sc.Peek(1) == 20 && sc.Peek(2) == 0);
+    printf("PASS: TestPodPlotBatch\n");
+}
+
+static void TestLogger() {
+    const std::string path = "/tmp/civ6perf_test_logger.log";
+    Logger log;
+    log.Open(path, nullptr, /*truncate=*/true);
+    log.FileLine("banner-1");
+    log.Close();
+
+    // Append mode preserves prior lines
+    log.Open(path, nullptr, /*truncate=*/false);
+    std::vector<std::thread> threads;
+    for (int t = 0; t < 4; ++t) {
+        threads.emplace_back([&log, t]() {
+            for (int i = 0; i < 25; ++i) {
+                log.ModuleFileLine("Test", "t=%d i=%d", t, i);
+            }
+        });
+    }
+    for (auto& th : threads) th.join();
+    log.Close();
+
+    std::ifstream in(path);
+    int lines = 0;
+    bool hasBanner = false;
+    std::string line;
+    while (std::getline(in, line)) {
+        ++lines;
+        if (line == "banner-1") hasBanner = true;
+    }
+    assert(hasBanner && lines == 101);
+
+    // Truncate mode resets file cleanly
+    log.Open(path, nullptr, /*truncate=*/true);
+    log.FileLine("fresh");
+    log.Close();
+    std::ifstream in2(path);
+    lines = 0;
+    while (std::getline(in2, line)) ++lines;
+    assert(lines == 1);
+    std::remove(path.c_str());
+    printf("PASS: TestLogger\n");
+}
+
 int main() {
     TestConfig();
     TestTargetVerify();
     TestHookMux();
     TestHybridTopology();
     TestStripedCounters();
+    TestPodPlotBatch();
+    TestLogger();
     printf("ALL core tests PASSED!\n");
     return 0;
 }

@@ -79,6 +79,8 @@ static volatile LONG64 g_plotVerifyLeft = 0;
 static volatile LONG g_plotMismatchLogged = 0;
 
 static StripedCounters<kPlotCtrCount, 16> g_stripes;
+static volatile uint32_t g_batchGen = 0;
+static thread_local PodPlotBatch<32> t_plotBatch{};
 static SRWLOCK g_turnLock = SRWLOCK_INIT;
 static volatile int g_lastTurn = INT_MIN;
 static int g_rowTurn = -1;
@@ -182,7 +184,8 @@ static long long __fastcall Fast_GetPurchasedPlots(void* cityPlots, const void* 
     const uint64_t t0 = Clock::Rdtsc();
     GameVec* vec = static_cast<GameVec*>(vecp);
     const PlotKey* key = static_cast<const PlotKey*>(keyp);
-    TouchTurn(ReadCurrentTurn(g_ppCurrentGame));
+    const int turn = ReadCurrentTurn(g_ppCurrentGame);
+    TouchTurn(turn);
 
     char* map = *reinterpret_cast<char* const*>(static_cast<char*>(cityPlots) + kOffCityPlotsMap);
     void* const* mapVt = *reinterpret_cast<void* const* const*>(map);
@@ -224,9 +227,8 @@ static long long __fastcall Fast_GetPurchasedPlots(void* cityPlots, const void* 
         }
     }
 
-    g_stripes.AddBatch3(kPlotCalls, 1,
-                        kPlotTicks, static_cast<int64_t>(Clock::Rdtsc() - t0),
-                        kPlotMatched, matchedHit ? 1 : 0);
+    t_plotBatch.Record(g_batchGen, turn, matchedHit, static_cast<int64_t>(Clock::Rdtsc() - t0),
+                       g_stripes, kPlotCalls, kPlotTicks, kPlotMatched);
     return result;
 }
 
@@ -434,6 +436,7 @@ public:
         g_log = ctx.log;
         g_ppCurrentGame = VerifyCurrentGamePtr(ctx.image);
         g_stripes.Reset();
+        ++g_batchGen;
         for (int64_t& t : g_totals) t = 0;
         g_lastTurn = INT_MIN;
         g_rowTurn = -1;
@@ -490,6 +493,7 @@ public:
 
     void Shutdown(ModuleContext& ctx) override {
         RemovePlotCallSitePatch(ctx);
+        t_plotBatch.Flush(g_stripes, kPlotCalls, kPlotTicks, kPlotMatched);
         AcquireSRWLockExclusive(&g_turnLock);
         FlushTurnLocked();
         ReleaseSRWLockExclusive(&g_turnLock);
