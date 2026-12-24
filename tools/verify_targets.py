@@ -139,6 +139,19 @@ def verify_gamecore(pe: PEImage, hdr: pathlib.Path) -> tuple[int, list[str]]:
     return total, failed
 
 
+def verify_profiler_probes(pe: PEImage, hdr: pathlib.Path) -> tuple[int, list[str]]:
+    text = hdr.read_text(encoding="utf-8")
+    hexes = lambda s: [int(x, 16) for x in re.findall(r"0x[0-9a-fA-F]+", s)]
+    failed = []
+    total = 0
+    for m in re.finditer(r'X\(\d+,\s*"([^"]+)",\s*"[^"]+",\s*(0x[0-9a-fA-F]+),\s*\w+,\s*([^)]*)\)', text):
+        total += 1
+        name, rva, want = m.group(1), int(m.group(2), 16), bytes(hexes(m.group(3)))
+        if pe.rd(rva, len(want)) != want:
+            failed.append(f"Probe:{name}@0x{rva:x}")
+    return total, failed
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Verify civ6-perf-linux-patch targets against Civ 6 binaries.")
     ap.add_argument("--game", required=True, type=pathlib.Path, help="Path to Sid Meier's Civilization VI directory")
@@ -195,6 +208,12 @@ def main() -> int:
             print(f"FAIL: GameCore vs {gc_path.name} ({cnt} checked): {fail}")
         else:
             print(f"PASS: GameCore vs {gc_path.name} ({cnt}/{cnt} prologues/sites/rels match)")
+        pcnt, pfail = verify_profiler_probes(pe, REPO_ROOT / "modules/gamecore/profiler/ProfilerTargets.h")
+        if pfail or pcnt != 24:
+            ok = False
+            print(f"FAIL: Profiler vs {gc_path.name} ({pcnt} checked): {pfail}")
+        else:
+            print(f"PASS: Profiler vs {gc_path.name} ({pcnt}/{pcnt} probe prologues match)")
     else:
         print(f"SKIP: {gc_path} not found")
 

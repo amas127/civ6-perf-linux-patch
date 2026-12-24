@@ -123,6 +123,7 @@ if(WIN32)
         modules/gamecore/great_works/GreatWorksModule.cpp
         modules/gamecore/plot_scan/PlotScanModule.cpp
         modules/gamecore/building_yields/BuildingYieldsModule.cpp
+        modules/gamecore/profiler/ProfilerModule.cpp
     )
 
     add_civ6perf_host(
@@ -206,4 +207,9 @@ else()
     target_include_directories(test_sqlite_policy PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     target_compile_options(test_sqlite_policy PRIVATE ${HOST_TEST_FLAGS})
     add_test(NAME sqlite_fast_policy COMMAND test_sqlite_policy)
+
+    add_executable(test_profiler tests/test_profiler.cpp)
+    target_include_directories(test_profiler PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_options(test_profiler PRIVATE ${HOST_TEST_FLAGS})
+    add_test(NAME gamecore_profiler_stats COMMAND test_profiler)
 endif()
