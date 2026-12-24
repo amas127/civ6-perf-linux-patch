@@ -1,0 +1,198 @@
+cmake_minimum_required(VERSION 3.20)
+project(Civ6PerfLinuxPatch VERSION 0.1.0 LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+option(CIV6_PERF_INCLUDE_LUA_SQL "Include SQL/Lua performance layer in the generated modinfo" ON)
+
+# Native Linux build mode builds and runs unit tests via ctest.
+# Windows cross-compile build mode (with CMAKE_TOOLCHAIN_FILE) builds the two Civ6DllLoader host DLLs.
+if(WIN32)
+    if(NOT DEFINED CIV6_LOADER_SDK_DIR)
+        set(CIV6_LOADER_SDK_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../Civ6DllLoader/common")
+    endif()
+    if(NOT EXISTS "${CIV6_LOADER_SDK_DIR}/HookAPI.h")
+        message(FATAL_ERROR "HookAPI.h not found in CIV6_LOADER_SDK_DIR=${CIV6_LOADER_SDK_DIR}")
+    endif()
+
+    set(CIV6PERF_COMMON_FLAGS
+        -O3
+        -msse4.2
+        -mpopcnt
+        -mbmi
+        -mbmi2
+        -mlzcnt
+        -ffunction-sections
+        -fdata-sections
+        -DNDEBUG
+        -DWIN32_LEAN_AND_MEAN
+        -DNOMINMAX
+        -DUNICODE
+        -D_UNICODE
+        -DCIV6PERF_VERSION_STR=\"${PROJECT_VERSION}\"
+        -fms-extensions
+        -Wall
+        -Wextra
+        -Wno-unknown-pragmas
+        -Wno-unused-function
+        -Wno-missing-field-initializers
+        -Wno-comment
+    )
+
+    set(CIV6PERF_LINK_FLAGS
+        -static
+        -static-libgcc
+        -static-libstdc++
+        -pthread
+        -Wl,--enable-stdcall-fixup
+        -Wl,--gc-sections
+        -Wl,-s
+    )
+
+    function(add_civ6perf_host target_name kind_macro description)
+        set(options)
+        set(oneValueArgs)
+        set(multiValueArgs SOURCES LIBRARIES)
+        cmake_parse_arguments(ARG "${options}" "${oneValueArgs}" "${multiValueArgs}" ${ARGN})
+
+        set(TARGET_NAME "${target_name}")
+        set(TARGET_DESCRIPTION "${description}")
+        set(rc_gen "${CMAKE_CURRENT_BINARY_DIR}/${target_name}_version.rc")
+        set(res_obj "${CMAKE_CURRENT_BINARY_DIR}/${target_name}_version.res.o")
+
+        configure_file(
+            "${CMAKE_CURRENT_SOURCE_DIR}/hosts/version.rc.in"
+            "${rc_gen}"
+            @ONLY
+        )
+        add_custom_command(
+            OUTPUT "${res_obj}"
+            COMMAND ${CMAKE_RC_COMPILER}
+                -O coff
+                -i "${rc_gen}"
+                -o "${res_obj}"
+            DEPENDS "${rc_gen}"
+            COMMENT "Compiling ${target_name} version resource"
+        )
+
+        # Compile host + all module .cpp files directly into the DLL target so static
+        # REGISTER_*_PERF_MODULE constructors are guaranteed never to be dead-stripped.
+        add_library(${target_name} SHARED
+            ${ARG_SOURCES}
+            "${res_obj}"
+        )
+        set_target_properties(${target_name} PROPERTIES
+            PREFIX ""
+            OUTPUT_NAME "${target_name}"
+            SUFFIX ".dll"
+        )
+        target_include_directories(${target_name} PRIVATE
+            "${CIV6_LOADER_SDK_DIR}"
+            "${CMAKE_CURRENT_SOURCE_DIR}"
+        )
+        target_compile_definitions(${target_name} PRIVATE ${kind_macro})
+        target_compile_options(${target_name} PRIVATE ${CIV6PERF_COMMON_FLAGS})
+        target_link_options(${target_name} PRIVATE ${CIV6PERF_LINK_FLAGS})
+        target_link_libraries(${target_name} PRIVATE kernel32 user32 ${ARG_LIBRARIES})
+    endfunction()
+
+    # ---- Global Host DLL (exe domain: DX11 + DX12) ----
+    # To add a new Global optimization, drop a module under modules/global/ and list its .cpp here.
+    set(GLOBAL_MODULE_SOURCES
+        hosts/GlobalHost.cpp
+        modules/global/sync_fix/SyncFixModule.cpp
+        modules/global/save_list/SaveListModule.cpp
+        modules/global/mod_query/ModQueryModule.cpp
+        modules/global/fast_io/FastIOModule.cpp
+        modules/global/engine/EngineModule.cpp
+    )
+
+    add_civ6perf_host(
+        Civ6PerfLinux_Global
+        CIV6_PLUGIN_GLOBAL
+        "Civ6 Linux/Proton Performance Patch - Global Host (Civ6DllLoader)"
+        SOURCES ${GLOBAL_MODULE_SOURCES}
+    )
+
+    # ---- GameCore Host DLL (GameCore_XP2 domain) ----
+    # To add a new GameCore optimization, drop a module under modules/gamecore/ and list its .cpp here.
+    set(GAMECORE_MODULE_SOURCES
+        hosts/GameCoreHost.cpp
+        modules/gamecore/great_works/GreatWorksModule.cpp
+        modules/gamecore/plot_scan/PlotScanModule.cpp
+        modules/gamecore/building_yields/BuildingYieldsModule.cpp
+    )
+
+    add_civ6perf_host(
+        Civ6PerfLinux_GameCore
+        CIV6_PLUGIN_GAMECORE
+        "Civ6 Linux/Proton Performance Patch - GameCore Host (Civ6DllLoader)"
+        SOURCES ${GAMECORE_MODULE_SOURCES}
+    )
+
+    # Generate modinfo with or without the SQL/Lua layer.
+    if(CIV6_PERF_INCLUDE_LUA_SQL)
+        set(MODINFO_FRONTEND_ACTIONS
+"  <FrontEndActions>
+    <ImportFiles id=\"Civ6PerfLinux_LoadScreen_FrontEnd\" criteria=\"Civ6PerfLinux_UpstreamNotInUse\">
+      <Properties><LoadOrder>20000</LoadOrder></Properties>
+      <File>UI/FrontEnd/LoadSaveMenu_Shared.lua</File>
+    </ImportFiles>
+  </FrontEndActions>")
+        set(MODINFO_INGAME_ACTIONS
+"  <InGameActions>
+    <UpdateDatabase id=\"Civ6PerfLinux_CreateIndexes\" criteria=\"Civ6PerfLinux_UpstreamNotInUse\">
+      <Properties><LoadOrder>-100000</LoadOrder></Properties>
+      <File>SQL/AutoCivPerf_CreateIndexes.sql</File>
+    </UpdateDatabase>
+    <UpdateDatabase id=\"Civ6PerfLinux_DropIndexes\" criteria=\"Civ6PerfLinux_UpstreamNotInUse\">
+      <Properties><LoadOrder>100000000</LoadOrder></Properties>
+      <File>SQL/AutoCivPerf_DropIndexes.sql</File>
+    </UpdateDatabase>
+    <ImportFiles id=\"Civ6PerfLinux_LoadScreen_InGame\" criteria=\"Civ6PerfLinux_UpstreamNotInUse\">
+      <Properties><LoadOrder>20000</LoadOrder></Properties>
+      <File>UI/FrontEnd/LoadSaveMenu_Shared.lua</File>
+    </ImportFiles>
+    <AddGameplayScripts id=\"Civ6PerfLinux_LuaFix_Gameplay\" criteria=\"Civ6PerfLinux_UpstreamNotInUse\">
+      <Properties><LoadOrder>300010</LoadOrder></Properties>
+      <File>Civ6Performance_LuaFix.lua</File>
+    </AddGameplayScripts>
+  </InGameActions>")
+        set(MODINFO_LUA_SQL_FILES
+"    <File>SQL/AutoCivPerf_CreateIndexes.sql</File>
+    <File>SQL/AutoCivPerf_DropIndexes.sql</File>
+    <File>UI/FrontEnd/LoadSaveMenu_Shared.lua</File>
+    <File>Civ6Performance_LuaFix.lua</File>")
+    else()
+        set(MODINFO_FRONTEND_ACTIONS "")
+        set(MODINFO_INGAME_ACTIONS "")
+        set(MODINFO_LUA_SQL_FILES "")
+    endif()
+
+    math(EXPR MODINFO_VERSION_INT "${PROJECT_VERSION_MAJOR} * 10000 + ${PROJECT_VERSION_MINOR} * 100 + ${PROJECT_VERSION_PATCH}")
+    configure_file(
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets/Civ6PerfLinuxPatch.modinfo.in"
+        "${CMAKE_CURRENT_BINARY_DIR}/Civ6PerfLinuxPatch.modinfo"
+        @ONLY
+    )
+else()
+    enable_testing()
+
+    set(HOST_TEST_FLAGS -O2 -Wall -Wextra -Wno-unused-function)
+
+    add_executable(test_core tests/test_core.cpp)
+    target_include_directories(test_core PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_options(test_core PRIVATE ${HOST_TEST_FLAGS})
+    add_test(NAME core_framework COMMAND test_core)
+
+    add_executable(test_syncfix_core tests/test_syncfix_core.cpp)
+    target_include_directories(test_syncfix_core PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_options(test_syncfix_core PRIVATE ${HOST_TEST_FLAGS})
+    add_test(NAME syncfix_flatkeymap COMMAND test_syncfix_core)
+
+    add_executable(test_fastio_buffer tests/test_fastio_buffer.cpp)
+    target_include_directories(test_fastio_buffer PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_options(test_fastio_buffer PRIVATE ${HOST_TEST_FLAGS})
+    add_test(NAME fastio_write_window COMMAND test_fastio_buffer)
+endif()
