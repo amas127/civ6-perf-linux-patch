@@ -23,6 +23,42 @@
 
 namespace civ6perf::savefast {
 
+// Inline small-copy helper tailored for GameCore::Serialize's 1/2/4/8-byte field writes/reads
+// (average ~3.64 bytes/call across ~10M calls/save). Avoids out-of-line CRT memcpy calls.
+inline void FastCopySmall(uint8_t* __restrict dst, const uint8_t* __restrict src, size_t len) noexcept {
+    if (__builtin_expect(len == 4, 1)) {
+        std::memcpy(dst, src, 4);
+        return;
+    }
+    if (len == 1) {
+        dst[0] = src[0];
+        return;
+    }
+    if (len == 2) {
+        std::memcpy(dst, src, 2);
+        return;
+    }
+    if (len == 8) {
+        std::memcpy(dst, src, 8);
+        return;
+    }
+    if (len <= 16) {
+        // Overlapping two-word copy for 9..16, or 4-byte + tail for 3/5/6/7.
+        if (len >= 8) {
+            std::memcpy(dst, src, 8);
+            std::memcpy(dst + len - 8, src + len - 8, 8);
+        } else if (len >= 4) {
+            std::memcpy(dst, src, 4);
+            std::memcpy(dst + len - 4, src + len - 4, 4);
+        } else if (len == 3) {
+            std::memcpy(dst, src, 2);
+            dst[2] = src[2];
+        }
+        return;
+    }
+    std::memcpy(dst, src, len);
+}
+
 class ZlibWriteCoalescer {
 public:
     ZlibWriteCoalescer() = default;
@@ -72,6 +108,19 @@ public:
     uint64_t Flushes() const { return flushes_; }
     uint64_t TotalBytes() const { return totalBytes_; }
 
+    // Zero-flush leaf fast path: succeeds if [src, src+len) fits in the current staging buffer.
+    // Returns false when a flush or large pass-through is required.
+    inline bool TryWriteFast(const void* src, size_t len) noexcept {
+        if (__builtin_expect(!src || len == 0, 0)) return true;
+        const size_t u = used_;
+        if (__builtin_expect(len > cap_ - u, 0)) return false;
+        FastCopySmall(buf_ + u, static_cast<const uint8_t*>(src), len);
+        used_ = u + len;
+        ++appWrites_;
+        totalBytes_ += len;
+        return true;
+    }
+
     // Appends [src, src+len). Calls flushFn(const void* data, size_t n) -> uint32_t (0 = ok)
     // whenever the staging buffer fills or on direct pass-through for large writes.
     template <typename FlushFn>
@@ -84,7 +133,7 @@ public:
 
         // Fast path: fits directly in buffer.
         if (used_ + len <= cap_) {
-            std::memcpy(buf_ + used_, p, len);
+            FastCopySmall(buf_ + used_, p, len);
             used_ += len;
             return 0;
         }
@@ -194,6 +243,21 @@ public:
     uint64_t Refills() const { return refills_; }
     uint64_t TotalBytes() const { return totalBytes_; }
 
+    // Zero-refill leaf fast path: succeeds if `want` bytes are already buffered.
+    inline bool TryReadFast(uint8_t* dst, size_t want) noexcept {
+        if (__builtin_expect(want == 0, 0)) {
+            ++appReads_;
+            return true;
+        }
+        const size_t p = pos_;
+        if (__builtin_expect(want > len_ - p, 0)) return false;
+        FastCopySmall(dst, buf_ + p, want);
+        pos_ = p + want;
+        ++appReads_;
+        totalBytes_ += want;
+        return true;
+    }
+
     // Reads up to `want` uncompressed bytes into `dst`.
     // refillFn(uint8_t* out, size_t maxOut, size_t* outProduced) -> RefillStatus:
     //   Called ONLY when the internal buffer is empty and remaining > 0 and !eof_.
@@ -210,7 +274,7 @@ public:
         // Fast path: serve completely from already-decompressed buffer.
         const size_t avail = len_ - pos_;
         if (avail >= want) {
-            std::memcpy(dst, buf_ + pos_, want);
+            FastCopySmall(dst, buf_ + pos_, want);
             pos_ += want;
             totalBytes_ += want;
             return want;

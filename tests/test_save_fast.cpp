@@ -8,6 +8,7 @@
 
 #include <atomic>
 #include <cassert>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -319,12 +320,99 @@ static void TestMultiThreadIndependentStreams() {
     std::printf("[PASS] TestMultiThreadIndependentStreams (%d threads)\n", kThreads);
 }
 
+static void TestFastPathSmallCopiesAndThroughput() {
+    // 1. Exhaustively verify FastCopySmall + TryWriteFast/TryReadFast for every length 0..33.
+    ZlibWriteCoalescer wc;
+    assert(wc.EnsureCapacity(1024));
+    std::vector<uint8_t> expected;
+    uint8_t src[64];
+    for (size_t i = 0; i < sizeof(src); ++i) src[i] = static_cast<uint8_t>(0xA5u ^ (i * 13u));
+
+    for (size_t len = 0; len <= 33; ++len) {
+        assert(wc.TryWriteFast(src + (len % 17), len));
+        if (len > 0) {
+            expected.insert(expected.end(), src + (len % 17), src + (len % 17) + len);
+        }
+    }
+    // Verify boundary overflow cleanly returns false without corrupting buffer.
+    uint8_t big[1024]{};
+    assert(!wc.TryWriteFast(big, sizeof(big)));
+
+    std::vector<uint8_t> flushed;
+    assert(wc.Flush([&](const void* p, size_t n) -> uint32_t {
+        const auto* b = static_cast<const uint8_t*>(p);
+        flushed.insert(flushed.end(), b, b + n);
+        return 0;
+    }) == 0);
+    assert(flushed == expected);
+
+    // Read back with TryReadFast across all lengths 0..33.
+    ZlibReadAheadBuffer rb;
+    assert(rb.EnsureCapacity(1024));
+    size_t feedPos = 0;
+    auto refillOnce = [&](uint8_t* out, size_t cap, size_t* got) -> RefillStatus {
+        const size_t rem = flushed.size() - feedPos;
+        const size_t take = std::min(rem, cap);
+        if (take > 0) {
+            std::memcpy(out, flushed.data() + feedPos, take);
+            feedPos += take;
+        }
+        *got = take;
+        return (feedPos == flushed.size()) ? RefillStatus::StreamEnd : RefillStatus::Ok;
+    };
+    // Prime buffer with a 0-byte or 1-byte slow Read? Use 1-byte Read on first byte, then TryReadFast.
+    // Better: test TryReadFast failure when empty, then fill via Read(1) and verify TryReadFast for rest.
+    uint8_t dst[64]{};
+    assert(!rb.TryReadFast(dst, 1));
+    assert(rb.Read(dst, 1, refillOnce) == 1);
+    assert(dst[0] == expected[0]);
+    size_t pos = 1;
+    for (size_t len = 0; len <= 33 && pos < expected.size(); ++len) {
+        const size_t n = std::min(len, expected.size() - pos);
+        std::memset(dst, 0xCC, sizeof(dst));
+        assert(rb.TryReadFast(dst, n));
+        if (n > 0) {
+            assert(std::memcmp(dst, expected.data() + pos, n) == 0);
+        }
+        pos += n;
+    }
+    while (pos < expected.size()) {
+        const size_t n = std::min<size_t>(4, expected.size() - pos);
+        assert(rb.TryReadFast(dst, n));
+        assert(std::memcmp(dst, expected.data() + pos, n) == 0);
+        pos += n;
+    }
+    assert(!rb.TryReadFast(dst, 1));
+
+    // 2. 10M x 4-byte write throughput check (mirrors a late-game 36 MiB autosave).
+    ZlibWriteCoalescer bw;
+    assert(bw.EnsureCapacity(65536));
+    uint32_t word = 0x12345678u;
+    uint64_t flushCount = 0;
+    auto t0 = std::chrono::steady_clock::now();
+    for (uint32_t i = 0; i < 10000000u; ++i) {
+        if (!bw.TryWriteFast(&word, 4)) {
+            bw.Write(&word, 4, [&](const void*, size_t) -> uint32_t {
+                ++flushCount;
+                return 0;
+            });
+        }
+    }
+    auto t1 = std::chrono::steady_clock::now();
+    const double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+    assert(bw.AppWrites() == 10000000u);
+    assert(flushCount > 600 && flushCount < 620);
+    std::printf("[PASS] TestFastPathSmallCopiesAndThroughput (10M x 4B writes in %.2f ms, %llu flushes)\n",
+                ms, static_cast<unsigned long long>(flushCount));
+}
+
 }  // namespace
 
 int main() {
     TestWriteCoalescerBoundaries();
     TestZeroOverReadAndLevels();
     TestMultiThreadIndependentStreams();
+    TestFastPathSmallCopiesAndThroughput();
     std::printf("ALL SaveFast tests passed.\n");
     return 0;
 }
