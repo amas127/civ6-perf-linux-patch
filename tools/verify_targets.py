@@ -165,6 +165,7 @@ def main() -> int:
         ("ModQuery", REPO_ROOT / "modules/global/mod_query/ModQueryTargets.h"),
         ("FastIO",   REPO_ROOT / "modules/global/fast_io/FastIOTargets.h"),
         ("LoadFast", REPO_ROOT / "modules/global/load_fast/LoadFastTargets.h"),
+        ("FtsFast",  REPO_ROOT / "modules/global/fts_fast/FtsFastTargets.h"),
     ]
     eng_hdr = REPO_ROOT / "modules/global/engine/EngineTargets.h"
 
@@ -191,12 +192,16 @@ def main() -> int:
     db_path = bin_dir / "DatabaseDLL_FinalRelease.dll"
     if db_path.is_file():
         pe = PEImage(db_path)
-        cnt, fail = verify_fnv_header(pe, REPO_ROOT / "modules/global/sqlite_fast/SqliteFastTargets.h", "DatabaseDll")
-        if fail or cnt == 0:
-            ok = False
-            print(f"FAIL: SqliteFast vs {db_path.name}: {fail}")
-        else:
-            print(f"PASS: SqliteFast vs {db_path.name} ({cnt}/{cnt} hashes match)")
+        for label, hdr in (
+            ("SqliteFast", REPO_ROOT / "modules/global/sqlite_fast/SqliteFastTargets.h"),
+            ("FtsFast",    REPO_ROOT / "modules/global/fts_fast/FtsFastTargets.h"),
+        ):
+            cnt, fail = verify_fnv_header(pe, hdr, "DatabaseDll")
+            if fail or cnt == 0:
+                ok = False
+                print(f"FAIL: {label} vs {db_path.name}: {fail}")
+            else:
+                print(f"PASS: {label} vs {db_path.name} ({cnt}/{cnt} hashes match)")
     else:
         print(f"SKIP: {db_path} not found")
 

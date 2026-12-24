@@ -108,6 +108,7 @@ if(WIN32)
         modules/global/engine/EngineModule.cpp
         modules/global/sqlite_fast/SqliteFastModule.cpp
         modules/global/load_fast/LoadFastModule.cpp
+        modules/global/fts_fast/FtsFastModule.cpp
     )
 
     add_civ6perf_host(
@@ -224,4 +225,9 @@ else()
     target_include_directories(test_load_fast PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     target_compile_options(test_load_fast PRIVATE ${HOST_TEST_FLAGS})
     add_test(NAME global_load_fast COMMAND test_load_fast)
+
+    add_executable(test_fts_fast tests/test_fts_fast.cpp)
+    target_include_directories(test_fts_fast PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_options(test_fts_fast PRIVATE ${HOST_TEST_FLAGS})
+    add_test(NAME global_fts_fast COMMAND test_fts_fast)
 endif()
