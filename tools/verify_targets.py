@@ -46,7 +46,7 @@ class PEImage:
 
 def verify_fnv_header(pe: PEImage, hdr: pathlib.Path, variant: str) -> tuple[int, list[str]]:
     text = hdr.read_text(encoding="utf-8")
-    m = re.search(rf"kTargets{variant}\s*=\s*\{{(.*?)\n\}};", text, re.S)
+    m = re.search(rf"kTargets{variant}(?:\[\])?\s*=\s*\{{(.*?)\n\}};", text, re.S)
     if not m:
         return 0, [f"missing kTargets{variant}"]
     entries = re.findall(
@@ -173,6 +173,18 @@ def main() -> int:
             print(f"FAIL: Engine vs {exe_name}: {fail}")
         else:
             print(f"PASS: Engine vs {exe_name} ({cnt}/{cnt} signatures match)")
+
+    db_path = bin_dir / "DatabaseDLL_FinalRelease.dll"
+    if db_path.is_file():
+        pe = PEImage(db_path)
+        cnt, fail = verify_fnv_header(pe, REPO_ROOT / "modules/global/sqlite_fast/SqliteFastTargets.h", "DatabaseDll")
+        if fail or cnt == 0:
+            ok = False
+            print(f"FAIL: SqliteFast vs {db_path.name}: {fail}")
+        else:
+            print(f"PASS: SqliteFast vs {db_path.name} ({cnt}/{cnt} hashes match)")
+    else:
+        print(f"SKIP: {db_path} not found")
 
     gc_path = args.game / "DLC/Expansion2/Binaries/Win64/GameCore_XP2_FinalRelease.dll"
     if gc_path.is_file():

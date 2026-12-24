@@ -106,6 +106,7 @@ if(WIN32)
         modules/global/mod_query/ModQueryModule.cpp
         modules/global/fast_io/FastIOModule.cpp
         modules/global/engine/EngineModule.cpp
+        modules/global/sqlite_fast/SqliteFastModule.cpp
     )
 
     add_civ6perf_host(
@@ -200,4 +201,9 @@ else()
     target_include_directories(test_read_cache PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     target_compile_options(test_read_cache PRIVATE ${HOST_TEST_FLAGS})
     add_test(NAME savelist_read_ahead_pool COMMAND test_read_cache)
+
+    add_executable(test_sqlite_policy tests/test_sqlite_policy.cpp)
+    target_include_directories(test_sqlite_policy PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_options(test_sqlite_policy PRIVATE ${HOST_TEST_FLAGS})
+    add_test(NAME sqlite_fast_policy COMMAND test_sqlite_policy)
 endif()
