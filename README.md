@@ -6,16 +6,19 @@ Extensible, modular native + SQL/Lua performance patch suite for **Sid Meier's C
 
 Instead of shipping a separate static-CRT DLL per feature or bundling `Civ6DllLoader` binaries, this project compiles into **two thin host DLLs** driven by a shared `core/` framework:
 
-- **`Civ6PerfLinux_Global.dll`** (`Plugins/Global/` — EXE domain, DX11 + DX12):
+- **`Civ6PerfLinux_Global.dll`** (`Plugins/Global/` — EXE + `DatabaseDLL` domain, DX11 + DX12):
   - `SyncFix`: 24-byte open-addressed `FlatKeyMap` side index for `FGameSyncManager::Register/Unregister`
-  - `SaveList`: 64 KiB read-ahead buffer for save-header enumeration
+  - `SaveList`: 64 KiB read-ahead buffer for save-header enumeration + scoped 128 KiB LRU read-ahead (`ReadAheadPool`) for `Serialization::FileIStream::Read` full `.Civ6Save` unserialization (invalidated on `Close` via `HookMux`)
   - `ModQuery`: single shared `Mods.sqlite` read lock per UI burst + fast Workshop path compare
   - `FastIO`: 256 KiB write-behind buffer strictly scoped to `FileOStream` save writes (via `HookMux` shared `Close` hook)
   - `Engine`: `EOS_Platform_Tick` throttler + CPUID `0x1A` hybrid P-core TBB worker pinning
+  - `SqliteFast`: SQLite 3.13 PRAGMA tuner on `DatabaseDLL_FinalRelease.dll` (32 MiB page cache, RAM `temp_store`, `synchronous=OFF` + `journal_mode=MEMORY` on ephemeral `Debug*.sqlite` cache dumps, `synchronous=NORMAL` on writable persistent DBs)
 - **`Civ6PerfLinux_GameCore.dll`** (`Plugins/GameCore/` — `GameCore_XP2` domain):
   - `GreatWorks`: skips unused human `CultureAi_GreatWorks::Execute` search
-  - `PlotScan`: `FastPlotChangedRequirement` + direct-array `FastGetPurchasedPlots`
+  - `PlotScan`: `FastPlotChangedRequirement` + direct-array `FastGetPurchasedPlots` (with POD thread-local telemetry batching)
   - `BuildingYields`: `FastFindUpdateChange` + `CityStates` variant
+  - `EffectsFast`: devirtualized `RequirementSets::TestAll/TestAny::Test` (inlines `SimpleRequirement::GetState()` across all 330 subclasses) + `O(M+N)` two-pointer merge with zero-allocation existing-subject reuse in `DynamicModifier::UpdateTrackedSubjects`
+  - `Profiler`: opt-in (`Enable=0` by default) lightweight per-turn & session Top-N hotspot profiler across 24 verified `GameCore_XP2` targets (`turn`, `ai`, `aijob`, `effects`, `path`, `lua`)
 - **Optional SQL/Lua layer** (`-DCIV6_PERF_INCLUDE_LUA_SQL=ON`, default `ON`):
   - Temporary load-time SQL indexes, `LoadSaveMenu_Shared.lua` cache, Harmony in Diversity `BinaryCompress` bit-diff fix (MIT, adapted from `bingyang1132/civ6-performance`).
 
@@ -30,7 +33,7 @@ No changes to `GlobalHost.cpp`, `GameCoreHost.cpp`, `.modinfo`, or packaging scr
 
 ## Tests
 
-Native Linux unit tests (core framework, `FlatKeyMap`/`SyncFix` stress tests, `FastIO` write-window tests):
+Native Linux unit & differential fuzz tests (7 `ctest` suites covering core framework & persistent `Logger`, `FlatKeyMap`/`SyncFix`, `FastIO` write-window, `SaveList` `ReadAheadPool`, `SqliteFast` policy, `Profiler` aggregator, and `EffectsFast` 10,000-scenario parity + complexity benchmarks):
 
 ```bash
 cmake -S . -B build-host -G Ninja
