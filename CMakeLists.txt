@@ -130,6 +130,7 @@ if(WIN32)
         modules/gamecore/building_yields/BuildingYieldsModule.cpp
         modules/gamecore/effects_fast/EffectsFastModule.cpp
         modules/gamecore/pathfinder_fast/PathfinderFastModule.cpp
+        modules/gamecore/city_eval_cache/CityEvalCacheModule.cpp
         modules/gamecore/profiler/ProfilerModule.cpp
     )
 
@@ -262,4 +263,10 @@ else()
     target_include_directories(test_city_plot_index PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     target_compile_options(test_city_plot_index PRIVATE ${HOST_TEST_FLAGS})
     add_test(NAME gamecore_city_plot_index COMMAND test_city_plot_index)
+
+    add_executable(test_city_eval_cache tests/test_city_eval_cache.cpp)
+    target_include_directories(test_city_eval_cache PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_options(test_city_eval_cache PRIVATE ${HOST_TEST_FLAGS} -pthread)
+    target_link_libraries(test_city_eval_cache PRIVATE pthread)
+    add_test(NAME gamecore_city_eval_cache COMMAND test_city_eval_cache)
 endif()
