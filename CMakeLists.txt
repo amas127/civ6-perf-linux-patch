@@ -110,6 +110,7 @@ if(WIN32)
         modules/global/load_fast/LoadFastModule.cpp
         modules/global/fts_fast/FtsFastModule.cpp
         modules/global/string_intern/StringInternModule.cpp
+        modules/global/save_fast/SaveFastModule.cpp
     )
 
     add_civ6perf_host(
@@ -237,4 +238,10 @@ else()
     target_compile_options(test_string_intern PRIVATE ${HOST_TEST_FLAGS} -pthread)
     target_link_libraries(test_string_intern PRIVATE pthread)
     add_test(NAME global_string_intern COMMAND test_string_intern)
+
+    add_executable(test_save_fast tests/test_save_fast.cpp)
+    target_include_directories(test_save_fast PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_options(test_save_fast PRIVATE ${HOST_TEST_FLAGS} -pthread)
+    target_link_libraries(test_save_fast PRIVATE z pthread)
+    add_test(NAME global_save_fast COMMAND test_save_fast)
 endif()
