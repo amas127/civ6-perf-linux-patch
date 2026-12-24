@@ -123,6 +123,7 @@ if(WIN32)
         modules/gamecore/great_works/GreatWorksModule.cpp
         modules/gamecore/plot_scan/PlotScanModule.cpp
         modules/gamecore/building_yields/BuildingYieldsModule.cpp
+        modules/gamecore/effects_fast/EffectsFastModule.cpp
         modules/gamecore/profiler/ProfilerModule.cpp
     )
 
@@ -212,4 +213,9 @@ else()
     target_include_directories(test_profiler PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     target_compile_options(test_profiler PRIVATE ${HOST_TEST_FLAGS})
     add_test(NAME gamecore_profiler_stats COMMAND test_profiler)
+
+    add_executable(test_effects_fast tests/test_effects_fast.cpp)
+    target_include_directories(test_effects_fast PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_options(test_effects_fast PRIVATE ${HOST_TEST_FLAGS})
+    add_test(NAME gamecore_effects_fast COMMAND test_effects_fast)
 endif()

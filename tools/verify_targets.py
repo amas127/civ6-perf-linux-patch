@@ -203,7 +203,7 @@ def main() -> int:
     if gc_path.is_file():
         pe = PEImage(gc_path)
         cnt, fail = verify_gamecore(pe, REPO_ROOT / "modules/gamecore/GameCoreTargets.h")
-        if fail or cnt != 57:
+        if fail or cnt != 79:
             ok = False
             print(f"FAIL: GameCore vs {gc_path.name} ({cnt} checked): {fail}")
         else:
