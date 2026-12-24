@@ -129,6 +129,7 @@ if(WIN32)
         modules/gamecore/plot_scan/PlotScanModule.cpp
         modules/gamecore/building_yields/BuildingYieldsModule.cpp
         modules/gamecore/effects_fast/EffectsFastModule.cpp
+        modules/gamecore/pathfinder_fast/PathfinderFastModule.cpp
         modules/gamecore/profiler/ProfilerModule.cpp
     )
 
@@ -250,4 +251,10 @@ else()
     target_include_directories(test_render_pool PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     target_compile_options(test_render_pool PRIVATE ${HOST_TEST_FLAGS})
     add_test(NAME global_render_pool COMMAND test_render_pool)
+
+    add_executable(test_pathfinder_fast tests/test_pathfinder_fast.cpp)
+    target_include_directories(test_pathfinder_fast PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_options(test_pathfinder_fast PRIVATE ${HOST_TEST_FLAGS} -pthread)
+    target_link_libraries(test_pathfinder_fast PRIVATE pthread)
+    add_test(NAME gamecore_pathfinder_fast COMMAND test_pathfinder_fast)
 endif()

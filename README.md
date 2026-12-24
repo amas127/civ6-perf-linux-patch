@@ -23,6 +23,7 @@ Instead of shipping a separate static-CRT DLL per feature or bundling `Civ6DllLo
   - `PlotScan`: `FastPlotChangedRequirement` + direct-array `FastGetPurchasedPlots` (with POD thread-local telemetry batching)
   - `BuildingYields`: `FastFindUpdateChange` + `CityStates` variant
   - `EffectsFast`: devirtualized `RequirementSets::TestAll/TestAny::Test` (inlines `SimpleRequirement::GetState()` across all 330 subclasses) + `O(M+N)` two-pointer merge with zero-allocation existing-subject reuse in `DynamicModifier::UpdateTrackedSubjects`
+  - `PathfinderFast`: `O(dirty)` node-flag reset replacing the `O(W × H)` full-map cache-thrashing sweep in `Pathfinder::Instance::GeneratePath` + `O(log N)` L1-cache-friendly `ChunkedOpenSet` replacing the `O(N)` doubly-linked open list (`AddToOpen`/`PopBestOpen`/`UpdateOpen`) with 100% bit-identical tie-breaking
   - `Profiler`: opt-in (`Enable=0` by default) lightweight per-turn & session Top-N hotspot profiler across 24 verified `GameCore_XP2` targets (`turn`, `ai`, `aijob`, `effects`, `path`, `lua`)
 - **Optional SQL/Lua layer** (`-DCIV6_PERF_INCLUDE_LUA_SQL=ON`, default `ON`):
   - Temporary load-time SQL indexes, `LoadSaveMenu_Shared.lua` cache, Harmony in Diversity `BinaryCompress` bit-diff fix (MIT, adapted from `bingyang1132/civ6-performance`).
@@ -38,7 +39,7 @@ No changes to `GlobalHost.cpp`, `GameCoreHost.cpp`, `.modinfo`, or packaging scr
 
 ## Tests
 
-Native Linux unit & differential fuzz tests (12 `ctest` suites covering core framework & persistent `Logger`, `FlatKeyMap`/`SyncFix`, `FastIO` write-window, `SaveList` `ReadAheadPool`, `SqliteFast` policy, `LoadFast` XML filter, `FtsFast` transaction batching, `StringInternFast` 8-thread stress test, `SaveFast` chunked `Z_SYNC_FLUSH` zero-over-read roundtrip & 8-thread stress test, `RenderPoolFast` pre-growth & pointer-relocation tests, `Profiler` aggregator, and `EffectsFast` 10,000-scenario parity + complexity benchmarks):
+Native Linux unit & differential fuzz tests (13 `ctest` suites covering core framework & persistent `Logger`, `FlatKeyMap`/`SyncFix`, `FastIO` write-window, `SaveList` `ReadAheadPool`, `SqliteFast` policy, `LoadFast` XML filter, `FtsFast` transaction batching, `StringInternFast` 8-thread stress test, `SaveFast` chunked `Z_SYNC_FLUSH` zero-over-read roundtrip & 8-thread stress test, `RenderPoolFast` pre-growth & pointer-relocation tests, `Profiler` aggregator, `EffectsFast` 10,000-scenario parity + complexity benchmarks, and `PathfinderFast` 60,000-op open-set + 1,500-search hex A* parity & Huge-map benchmarks):
 
 ```bash
 cmake -S . -B build-host -G Ninja
