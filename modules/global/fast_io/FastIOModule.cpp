@@ -6,8 +6,9 @@
 #define CIV6_PLUGIN_GLOBAL
 #endif
 #include "HookAPI.h"
-#include "../../../core/Module.h"
-#include "../../../core/Telemetry.h"
+#include "core/Module.h"
+#include "core/SharedCloseHook.h"
+#include "core/Telemetry.h"
 #include "FastIOBuffer.h"
 #include "FastIOTargets.h"
 
@@ -54,9 +55,7 @@ struct WriteSlot {
 };
 
 static Logger* g_log = nullptr;
-static HookMux* g_mux = nullptr;
 
-static FnClose g_origClose = nullptr;
 static FnWriteFileAtRaw g_origWriteRaw = nullptr;
 static FnWriteFileAtSlice g_origWriteSlice = nullptr;
 static FnOStreamWriteSlice g_origOStreamSlice = nullptr;
@@ -238,14 +237,6 @@ static uint32_t __fastcall Detour_WriteFileAtSlice(GameFile* f, uint64_t offset,
     return BufferedWrite(f, offset, slice->len, slice->ptr, nullptr, t_inOStream > 0, slice);
 }
 
-// Shared multiplexer detour for Platform::File::Close.
-static uint32_t __fastcall Detour_SharedClose(GameFile* f) {
-    const uint32_t preErr = g_mux ? g_mux->DispatchPreClose(f) : 0;
-    const uint32_t closeRc = g_origClose(f);
-    if (g_mux) g_mux->DispatchPostClose(f, closeRc, preErr);
-    return preErr ? preErr : closeRc;
-}
-
 // FastIO's PreClose observer registered into HookMux.
 static uint32_t FastIO_OnPreClose(void* rawFile, void* /*userCtx*/) {
     auto* f = static_cast<GameFile*>(rawFile);
@@ -337,13 +328,9 @@ public:
 
     ModuleStatus Install(ModuleContext& ctx, std::string& detail) override {
         g_log = ctx.log;
-        g_mux = ctx.mux;
 
         std::string reason;
-        if (!ctx.mux->EnsureSharedHook(
-                ctx.image.MutPtr(tg_->r[kR_Close].rva),
-                reinterpret_cast<void*>(&Detour_SharedClose),
-                reinterpret_cast<void**>(&g_origClose), "Platform::File::Close", &reason)) {
+        if (!EnsureSharedCloseHook(ctx.mux, ctx.image.MutPtr(tg_->r[kR_Close].rva), &reason)) {
             detail = "yielded Close (" + reason + ")";
             return ModuleStatus::Yielded;
         }

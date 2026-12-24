@@ -1,6 +1,6 @@
 #pragma once
 
-// Verified targets for SaveList on Steam 1.0.12.74 binaries.
+// Verified targets for SaveList (header + FileIStream read-ahead) on Steam 1.0.12.74 binaries.
 // CivilizationVI_DX12.exe sha256 9d5c0ce047493126a3b0606cabc7f8b03e203c19cf107588784647005045bc39
 // CivilizationVI.exe      sha256 080928a2820d341f4dfaa07877d7b11a6a1a007752c39f09330a70993b10456b
 
@@ -19,6 +19,7 @@ enum RangeId {
     kR_RecordParse,
     kR_ValueParse,
     kR_ProcessQuery,
+    kR_Close,
     kRangeCount
 };
 
@@ -40,6 +41,7 @@ static const ExeTargets kTargetsDX12 = {
         { "RecordParse",  0x7a8a70, 0xe1,  0x63c3ed06d5629991ull },
         { "ValueParse",   0x7a3410, 0x3d5, 0xc3102992a2697540ull },
         { "ProcessQuery", 0x165b60, 0x121, 0x70fb87c06846ba2aull },
+        { "Close",        0x996f00, 0x55,  0x4fba9c349bd40086ull },
     },
     0x107e060
 };
@@ -56,6 +58,7 @@ static const ExeTargets kTargetsDX11 = {
         { "RecordParse",  0x7a7800, 0xe1,  0xecb3453a0d547c68ull },
         { "ValueParse",   0x7a2020, 0x3d5, 0x1c768a6cd0695a2bull },
         { "ProcessQuery", 0x165220, 0x121, 0x62ff415497d20527ull },
+        { "Close",        0x988570, 0x55,  0x09fef98b19b3fc8bull },
     },
     0x106d4b0
 };
