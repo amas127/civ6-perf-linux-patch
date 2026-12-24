@@ -16,6 +16,8 @@ Instead of shipping a separate static-CRT DLL per feature or bundling `Civ6DllLo
   - `LoadFast`: active-language `<LocalizedText>` XML filter (skips non-active language rows during `CONFIGURE_CONTENT`, keeping active display language + `en_US` fallback — 91% fewer translation rows & 90.8% smaller XML payload across all 122 DLC translation files)
   - `FtsFast`: deferred SQLite transaction batching for `FullTextSearch::AddData` (eliminates autocommit-per-row FTS5 segment commits during `GameViewState::LoadUI` and in-game Map Search)
   - `StringInternFast`: 64-way sharded open-addressed flat cache for `String::Global::Intern` (eliminates global exclusive spinlock + red-black tree contention across parallel BLP, ArtDef consumer, UI, and `StartupGame` worker threads)
+  - `SaveFast`: 64 KiB write-coalescing + configurable zlib `CompressionLevel=1` (`Z_BEST_SPEED`) on `ZlibOStream` and zero-over-read 64 KiB decompressed read-ahead on `ZlibIStream` (cuts the ~850 ms autosave hitch and accelerates save-load `UNSERIALIZE` while remaining 100% vanilla `.Civ6Save` format compatible)
+  - `RenderPoolFast`: pre-allocates DX12 transient GPU upload pool chunks (`6 × 2 MiB` triple-buffered) and pre-sizes DX11/DX12 `CommandStream` `UpdateSubresource` staging buffers & invocation arrays (eliminates mid-frame pool reallocation cascades, spinlock GPU upload heap stalls, and synchronous `Renderer.log` writes)
 - **`Civ6PerfLinux_GameCore.dll`** (`Plugins/GameCore/` — `GameCore_XP2` domain):
   - `GreatWorks`: skips unused human `CultureAi_GreatWorks::Execute` search
   - `PlotScan`: `FastPlotChangedRequirement` + direct-array `FastGetPurchasedPlots` (with POD thread-local telemetry batching)
@@ -36,7 +38,7 @@ No changes to `GlobalHost.cpp`, `GameCoreHost.cpp`, `.modinfo`, or packaging scr
 
 ## Tests
 
-Native Linux unit & differential fuzz tests (10 `ctest` suites covering core framework & persistent `Logger`, `FlatKeyMap`/`SyncFix`, `FastIO` write-window, `SaveList` `ReadAheadPool`, `SqliteFast` policy, `LoadFast` XML filter, `FtsFast` transaction batching, `StringInternFast` 8-thread stress test, `Profiler` aggregator, and `EffectsFast` 10,000-scenario parity + complexity benchmarks):
+Native Linux unit & differential fuzz tests (12 `ctest` suites covering core framework & persistent `Logger`, `FlatKeyMap`/`SyncFix`, `FastIO` write-window, `SaveList` `ReadAheadPool`, `SqliteFast` policy, `LoadFast` XML filter, `FtsFast` transaction batching, `StringInternFast` 8-thread stress test, `SaveFast` chunked `Z_SYNC_FLUSH` zero-over-read roundtrip & 8-thread stress test, `RenderPoolFast` pre-growth & pointer-relocation tests, `Profiler` aggregator, and `EffectsFast` 10,000-scenario parity + complexity benchmarks):
 
 ```bash
 cmake -S . -B build-host -G Ninja

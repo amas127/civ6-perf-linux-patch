@@ -111,6 +111,7 @@ if(WIN32)
         modules/global/fts_fast/FtsFastModule.cpp
         modules/global/string_intern/StringInternModule.cpp
         modules/global/save_fast/SaveFastModule.cpp
+        modules/global/render_pool/RenderPoolModule.cpp
     )
 
     add_civ6perf_host(
@@ -244,4 +245,9 @@ else()
     target_compile_options(test_save_fast PRIVATE ${HOST_TEST_FLAGS} -pthread)
     target_link_libraries(test_save_fast PRIVATE z pthread)
     add_test(NAME global_save_fast COMMAND test_save_fast)
+
+    add_executable(test_render_pool tests/test_render_pool.cpp)
+    target_include_directories(test_render_pool PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_options(test_render_pool PRIVATE ${HOST_TEST_FLAGS})
+    add_test(NAME global_render_pool COMMAND test_render_pool)
 endif()

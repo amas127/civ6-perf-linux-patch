@@ -168,6 +168,7 @@ def main() -> int:
         ("FtsFast",  REPO_ROOT / "modules/global/fts_fast/FtsFastTargets.h"),
         ("StringInternFast", REPO_ROOT / "modules/global/string_intern/StringInternTargets.h"),
         ("SaveFast", REPO_ROOT / "modules/global/save_fast/SaveFastTargets.h"),
+        ("RenderPoolFast", REPO_ROOT / "modules/global/render_pool/RenderPoolTargets.h"),
     ]
     eng_hdr = REPO_ROOT / "modules/global/engine/EngineTargets.h"
 
