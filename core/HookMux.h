@@ -1,12 +1,21 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
+#include <mutex>
+#endif
 
 namespace civ6perf {
 
@@ -17,17 +26,19 @@ namespace civ6perf {
 //   Inside a host DLL, HookMux:
 //     1. Tracks exclusive hooks per address (preventing silent intra-DLL collisions).
 //     2. Tracks raw byte patches (Patch/Unpatch) so Shutdown cleans them reliably.
-//     3. Provides SharedEventMux<Args...> (pre/post observer chains on a single hooked
-//        target, e.g., Platform::File::Close), allowing multiple independent feature
-//        modules to observe the same engine function with zero cross-DLL coupling.
+//     3. Provides a zero-allocation, exit-safe pre/post observer chain on a single hooked
+//        target (e.g., Platform::File::Close), using native Win32 SRWLOCK on Windows
+//        (avoiding libwinpthread mutexes in statically linked DLLs under Wine/Proton).
 class HookMux {
 public:
     using InstallHookFn = bool (*)(void* target, void* detour, void** original);
     using PatchFn = bool (*)(void* target, const void* bytes, size_t len);
     using UnpatchFn = bool (*)(void* target);
 
+    static constexpr size_t kMaxCloseObservers = 8;
+
     void Init(InstallHookFn installFn, PatchFn patchFn = nullptr, UnpatchFn unpatchFn = nullptr) {
-        std::lock_guard<std::mutex> lock(mu_);
+        ScopedLock lock(mu_);
         installFn_ = installFn;
         patchFn_ = patchFn;
         unpatchFn_ = unpatchFn;
@@ -35,19 +46,23 @@ public:
         patches_.clear();
         sharedCloseTarget_ = nullptr;
         sharedCloseInstalled_ = false;
-        closeObservers_.clear();
+        closeObserverCount_ = 0;
+        observersDisabled_.store(false, std::memory_order_release);
+    }
+
+    // Lock-free emergency bypass for DLL_PROCESS_DETACH (lpvReserved != nullptr).
+    void DisableAllObservers() noexcept {
+        observersDisabled_.store(true, std::memory_order_release);
     }
 
     // Install an exclusive hook owned by `moduleName`.
-    // Fails cleanly if another module in this host already claimed `target`
-    // or if the loader rejects the hook.
     bool InstallExclusive(void* target, void* detour, void** original,
                           const char* moduleName, std::string* reason = nullptr) {
         if (!target || !detour || !original) {
             if (reason) *reason = "invalid hook argument";
             return false;
         }
-        std::lock_guard<std::mutex> lock(mu_);
+        ScopedLock lock(mu_);
         if (!installFn_) {
             if (reason) *reason = "HookMux not initialized";
             return false;
@@ -68,11 +83,10 @@ public:
 
     // Register a shared hook target where multiple modules may observe the same
     // function through a single multiplexer detour installed once.
-    // Returns true if `detour` is now installed (either newly or previously for this target).
     bool EnsureSharedHook(void* target, void* muxDetour, void** muxOriginal,
                           const char* label, std::string* reason = nullptr) {
         if (!target || !muxDetour || !muxOriginal) return false;
-        std::lock_guard<std::mutex> lock(mu_);
+        ScopedLock lock(mu_);
         if (sharedCloseInstalled_ && sharedCloseTarget_ == target) {
             return true;
         }
@@ -96,22 +110,19 @@ public:
     }
 
     // ---- Shared Platform::File::Close Observer Chain ----
-    // Allows FastIO, SaveList, or future I/O modules to observe Close(GameFile*)
-    // cleanly on a single hooked site in deterministic priority order.
     struct CloseObserver {
         const char* owner = "";
         int priority = 100;
-        // PreClose runs right before vanilla Close(file). Return non-zero error code if flush failed.
         uint32_t (*preClose)(void* file, void* userCtx) = nullptr;
-        // PostClose runs right after vanilla Close(file) with the return code.
         void (*postClose)(void* file, uint32_t closeRc, uint32_t preErr, void* userCtx) = nullptr;
         void* userCtx = nullptr;
     };
 
     void AddCloseObserver(const CloseObserver& obs) {
-        std::lock_guard<std::mutex> lock(mu_);
-        closeObservers_.push_back(obs);
-        std::stable_sort(closeObservers_.begin(), closeObservers_.end(),
+        ScopedLock lock(mu_);
+        if (closeObserverCount_ >= kMaxCloseObservers) return;
+        closeObservers_[closeObserverCount_++] = obs;
+        std::stable_sort(closeObservers_, closeObservers_ + closeObserverCount_,
                          [](const CloseObserver& a, const CloseObserver& b) {
                              return a.priority < b.priority;
                          });
@@ -119,27 +130,31 @@ public:
 
     void RemoveCloseObservers(const char* owner) {
         if (!owner) return;
-        std::lock_guard<std::mutex> lock(mu_);
-        closeObservers_.erase(
-            std::remove_if(closeObservers_.begin(), closeObservers_.end(),
-                           [owner](const CloseObserver& o) {
-                               return o.owner && std::string(o.owner) == owner;
-                           }),
-            closeObservers_.end());
+        ScopedLock lock(mu_);
+        size_t w = 0;
+        for (size_t i = 0; i < closeObserverCount_; ++i) {
+            const char* o = closeObservers_[i].owner;
+            if (!o || std::string(o) != owner) {
+                closeObservers_[w++] = closeObservers_[i];
+            }
+        }
+        closeObserverCount_ = w;
     }
 
     uint32_t DispatchPreClose(void* file) const {
-        // Snapshot under lock so callbacks never run while holding HookMux::mu_.
-        std::vector<CloseObserver> snap;
+        if (observersDisabled_.load(std::memory_order_acquire)) return 0;
+        CloseObserver snap[kMaxCloseObservers];
+        size_t n = 0;
         {
-            std::lock_guard<std::mutex> lock(mu_);
-            if (closeObservers_.empty()) return 0;
-            snap = closeObservers_;
+            ScopedLock lock(mu_);
+            if (observersDisabled_.load(std::memory_order_relaxed) || closeObserverCount_ == 0) return 0;
+            n = closeObserverCount_;
+            for (size_t i = 0; i < n; ++i) snap[i] = closeObservers_[i];
         }
         uint32_t firstErr = 0;
-        for (const auto& obs : snap) {
-            if (obs.preClose) {
-                const uint32_t rc = obs.preClose(file, obs.userCtx);
+        for (size_t i = 0; i < n; ++i) {
+            if (snap[i].preClose) {
+                const uint32_t rc = snap[i].preClose(file, snap[i].userCtx);
                 if (rc != 0 && firstErr == 0) firstErr = rc;
             }
         }
@@ -147,15 +162,18 @@ public:
     }
 
     void DispatchPostClose(void* file, uint32_t closeRc, uint32_t preErr) const {
-        std::vector<CloseObserver> snap;
+        if (observersDisabled_.load(std::memory_order_acquire)) return;
+        CloseObserver snap[kMaxCloseObservers];
+        size_t n = 0;
         {
-            std::lock_guard<std::mutex> lock(mu_);
-            if (closeObservers_.empty()) return;
-            snap = closeObservers_;
+            ScopedLock lock(mu_);
+            if (observersDisabled_.load(std::memory_order_relaxed) || closeObserverCount_ == 0) return 0 ? void() : void();
+            n = closeObserverCount_;
+            for (size_t i = 0; i < n; ++i) snap[i] = closeObservers_[i];
         }
-        for (const auto& obs : snap) {
-            if (obs.postClose) {
-                obs.postClose(file, closeRc, preErr, obs.userCtx);
+        for (size_t i = 0; i < n; ++i) {
+            if (snap[i].postClose) {
+                snap[i].postClose(file, closeRc, preErr, snap[i].userCtx);
             }
         }
     }
@@ -163,7 +181,7 @@ public:
     // ---- Byte Patch Tracking ----
     bool ApplyPatch(void* target, const void* bytes, size_t len,
                     const char* moduleName, std::string* reason = nullptr) {
-        std::lock_guard<std::mutex> lock(mu_);
+        ScopedLock lock(mu_);
         if (!patchFn_ || !unpatchFn_) {
             if (reason) *reason = "loader does not offer Patch/Unpatch";
             return false;
@@ -177,7 +195,7 @@ public:
     }
 
     bool RevertPatch(void* target) {
-        std::lock_guard<std::mutex> lock(mu_);
+        ScopedLock lock(mu_);
         if (!unpatchFn_) return false;
         const bool ok = unpatchFn_(target);
         patches_.erase(
@@ -188,23 +206,36 @@ public:
     }
 
     size_t ExclusiveHookCount() const {
-        std::lock_guard<std::mutex> lock(mu_);
+        ScopedLock lock(mu_);
         return exclusiveOwners_.size();
     }
 
     bool IsOwnedBy(void* target, const char* moduleName) const {
-        std::lock_guard<std::mutex> lock(mu_);
+        ScopedLock lock(mu_);
         const auto it = exclusiveOwners_.find(target);
         return it != exclusiveOwners_.end() && moduleName && it->second == moduleName;
     }
 
 private:
+#ifdef _WIN32
+    using MutexType = SRWLOCK;
+    struct ScopedLock {
+        SRWLOCK& m;
+        explicit ScopedLock(SRWLOCK& lk) : m(lk) { AcquireSRWLockExclusive(&m); }
+        ~ScopedLock() { ReleaseSRWLockExclusive(&m); }
+    };
+    mutable SRWLOCK mu_ = SRWLOCK_INIT;
+#else
+    using MutexType = std::mutex;
+    using ScopedLock = std::lock_guard<std::mutex>;
+    mutable std::mutex mu_;
+#endif
+
     struct PatchRecord {
         void* target;
         std::string owner;
     };
 
-    mutable std::mutex mu_;
     InstallHookFn installFn_ = nullptr;
     PatchFn patchFn_ = nullptr;
     UnpatchFn unpatchFn_ = nullptr;
@@ -213,7 +244,9 @@ private:
 
     void* sharedCloseTarget_ = nullptr;
     bool sharedCloseInstalled_ = false;
-    std::vector<CloseObserver> closeObservers_;
+    CloseObserver closeObservers_[kMaxCloseObservers]{};
+    size_t closeObserverCount_ = 0;
+    std::atomic<bool> observersDisabled_{false};
 };
 
 }  // namespace civ6perf

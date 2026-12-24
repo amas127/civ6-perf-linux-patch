@@ -45,8 +45,13 @@ static volatile LONG g_tbbWorkersPinned = 0;
 static volatile LONG64 g_eosForwarded = 0;
 static volatile LONG64 g_eosSkipped = 0;
 static volatile LONG64 g_eosForwardTicks = 0;
+static volatile LONG g_exiting = 0;
 
 static void __fastcall Detour_EosTick() {
+    if (g_exiting) {
+        g_origEosTick();
+        return;
+    }
     if (g_eosThrottleMs < 0) {
         InterlockedIncrement64(&g_eosSkipped);
         return;
@@ -71,7 +76,7 @@ static void __fastcall Detour_EosTick() {
 }
 
 static DWORD __fastcall Detour_TbbWorker(void* arg) {
-    if (g_pCoreMask != 0) {
+    if (!g_exiting && g_pCoreMask != 0) {
         SetThreadAffinityMask(GetCurrentThread(), static_cast<DWORD_PTR>(g_pCoreMask));
         InterlockedIncrement(&g_tbbWorkersPinned);
     }
@@ -189,6 +194,7 @@ public:
     }
 
     void Shutdown(ModuleContext& /*ctx*/) override {
+        InterlockedExchange(&g_exiting, 1);
         if (g_log && (g_eosForwarded > 0 || g_eosSkipped > 0 || g_tbbWorkersPinned > 0)) {
             g_log->ModuleSay(kMod, "summary: tbbWorkersPinned=%ld eosForwarded=%lld eosSkipped=%lld eosMs=%.2f",
                              g_tbbWorkersPinned,
@@ -196,6 +202,10 @@ public:
                              static_cast<long long>(g_eosSkipped),
                              Clock::ToMs(g_eosForwardTicks));
         }
+    }
+
+    void OnProcessExit() noexcept override {
+        InterlockedExchange(&g_exiting, 1);
     }
 
 private:

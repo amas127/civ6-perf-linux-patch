@@ -211,6 +211,10 @@ public:
         InterlockedExchange(&g_active, 0);
     }
 
+    void OnProcessExit() noexcept override {
+        InterlockedExchange(&g_active, 0);
+    }
+
 private:
     const ExeTargets* tg_ = nullptr;
 };

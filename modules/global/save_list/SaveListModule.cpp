@@ -73,7 +73,7 @@ static volatile LONG g_mismatches = 0;
 static volatile LONG g_logLines = 0;
 
 static SRWLOCK g_poolLock = SRWLOCK_INIT;
-static ReadAheadPool<8> g_pool;
+static ReadAheadPool<8>* g_pool = nullptr;  // Immortal process-lifetime pool (zero atexit destructor)
 
 static thread_local Scope* t_scope = nullptr;
 static thread_local Totals* t_query = nullptr;
@@ -129,13 +129,13 @@ static uint32_t __fastcall Detour_ReadFileAt(GameFile* f, uint64_t offset, uint6
     }
 
     // Path 2: Scoped Serialization::FileIStream::Read (full save unserialization / serialized streams)
-    if (t_inFileIStream > 0 && g_streamFast && f &&
+    if (t_inFileIStream > 0 && g_streamFast && g_pool && f &&
         f->handle != INVALID_HANDLE_VALUE && f->handle != nullptr &&
-        (f->mode & 3u) == 1u && dst && length > 0 && length <= g_pool.MaxSmallRead()) {
+        (f->mode & 3u) == 1u && dst && length > 0 && length <= g_pool->MaxSmallRead()) {
         if (GetFileType(f->handle) == FILE_TYPE_DISK) {
             AcquireSRWLockExclusive(&g_poolLock);
             bool fromCache = false;
-            const uint32_t rc = g_pool.Read(
+            const uint32_t rc = g_pool->Read(
                 f, reinterpret_cast<uintptr_t>(f->handle), offset, length, dst, got, &fromCache,
                 [f](uint64_t off, size_t blkSize, unsigned char* buf, uint64_t* n) {
                     return g_origReadFileAt(f, off, blkSize, buf, n);
@@ -169,9 +169,9 @@ static void __fastcall Detour_StreamRead(void* stream, const void* req, void* a3
 }
 
 static uint32_t SaveList_OnPreClose(void* rawFile, void* /*userCtx*/) {
-    if (!rawFile || !g_streamFast) return 0;
+    if (!rawFile || !g_streamFast || !g_pool) return 0;
     AcquireSRWLockExclusive(&g_poolLock);
-    g_pool.Invalidate(rawFile);
+    g_pool->Invalidate(rawFile);
     ReleaseSRWLockExclusive(&g_poolLock);
     return 0;
 }
@@ -276,7 +276,8 @@ public:
         g_log = ctx.log;
         g_streamVtable = reinterpret_cast<const void*>(ctx.image.base + tg_->streamVtable);
         g_verifyLeft = g_cfgVerify;
-        g_pool.Configure(g_cfgStreamBlockSize, 16 * 1024);
+        if (!g_pool) g_pool = new ReadAheadPool<8>();
+        g_pool->Configure(g_cfgStreamBlockSize, 16 * 1024);
 
         std::string reason;
         const bool readOk = ctx.mux->InstallExclusive(
@@ -331,10 +332,13 @@ public:
         InterlockedExchange(&g_fast, 0);
         InterlockedExchange(&g_streamFast, 0);
         if (ctx.mux) ctx.mux->RemoveCloseObservers(kMod);
-        AcquireSRWLockExclusive(&g_poolLock);
-        const ReadPoolStats st = g_pool.Stats();
-        g_pool.FreeAll();
-        ReleaseSRWLockExclusive(&g_poolLock);
+        ReadPoolStats st{};
+        if (g_pool) {
+            AcquireSRWLockExclusive(&g_poolLock);
+            st = g_pool->Stats();
+            g_pool->FreeAll();
+            ReleaseSRWLockExclusive(&g_poolLock);
+        }
         if (g_log && st.appReads > 0) {
             g_log->ModuleSay(
                 kMod,
@@ -346,6 +350,11 @@ public:
                 static_cast<double>(st.bytesServed) / (1024.0 * 1024.0),
                 static_cast<unsigned long long>(st.invalidations));
         }
+    }
+
+    void OnProcessExit() noexcept override {
+        InterlockedExchange(&g_fast, 0);
+        InterlockedExchange(&g_streamFast, 0);
     }
 
 private:

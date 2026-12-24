@@ -80,8 +80,13 @@ public:
     // if another mod already holds an address.
     virtual ModuleStatus Install(ModuleContext& ctx, std::string& detail) = 0;
 
-    // Clean shutdown / stats flush / thread stop / Unpatch.
+    // Clean shutdown / stats flush / thread stop / Unpatch (called outside Loader Lock).
     virtual void Shutdown(ModuleContext& ctx) = 0;
+
+    // Called from DllMain(DLL_PROCESS_DETACH, lpvReserved != nullptr) during process exit.
+    // MUST be strictly lock-free, wait-free, and heap-free: flip atomic detour gates off so
+    // any late calls during LdrShutdownProcess immediately tail-call the original function.
+    virtual void OnProcessExit() noexcept {}
 
     // Optional live diagnostics/control message handler.
     virtual void OnMessage(const char* topic, const void* data, size_t len, Logger& log) {
@@ -107,8 +112,10 @@ public:
     using FactoryFn = std::unique_ptr<IPerfModule> (*)();
 
     static ModuleRegistry& Instance() {
-        static ModuleRegistry reg;
-        return reg;
+        // Immortal process-lifetime singleton: never runs an atexit destructor during
+        // DLL_PROCESS_DETACH (prevents Wine/Proton LdrShutdownProcess teardown hangs).
+        static ModuleRegistry* reg = new ModuleRegistry();
+        return *reg;
     }
 
     void Register(FactoryFn factory) {

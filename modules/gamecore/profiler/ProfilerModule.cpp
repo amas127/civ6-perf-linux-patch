@@ -33,7 +33,7 @@ static ProfilerAggregator<kProbeCount> g_agg{};
 static std::atomic<uint64_t> g_turnCount{0};
 
 static bool g_cfgEnable = false;
-static std::string g_cfgGroups = "turn,ai,aijob,effects,path,lua";
+static char g_cfgGroups[128] = "turn,ai,aijob,effects,path,lua";
 static int g_cfgTopN = 10;
 static bool g_cfgLogEveryTurn = true;
 static double g_ticksToMs = 0.0;
@@ -114,7 +114,8 @@ public:
         std::string w;
         g_cfgEnable = cfg.GetBool(kMod, "Enable", false, &w);
         if (!w.empty()) { log.ModuleSay(kMod, "config warning: %s", w.c_str()); w.clear(); }
-        g_cfgGroups = cfg.GetString(kMod, "Groups", "turn,ai,aijob,effects,path,lua");
+        const std::string groups = cfg.GetString(kMod, "Groups", "turn,ai,aijob,effects,path,lua");
+        snprintf(g_cfgGroups, sizeof g_cfgGroups, "%s", groups.c_str());
         g_cfgTopN = cfg.GetInt(kMod, "TopN", 10, &w);
         if (!w.empty()) { log.ModuleSay(kMod, "config warning: %s", w.c_str()); w.clear(); }
         if (g_cfgTopN < 1) g_cfgTopN = 1;
@@ -133,7 +134,7 @@ public:
         size_t matched = 0;
         for (size_t i = 0; i < kProbeCount; ++i) {
             eligible_[i] = false;
-            if (!MatchesGroup(g_cfgGroups.c_str(), kProbes[i].group)) continue;
+            if (!MatchesGroup(g_cfgGroups, kProbes[i].group)) continue;
             const uint8_t* p = ctx.image.Ptr(kProbes[i].rva, kProbes[i].prologueLen);
             if (p && PrologueUsable(p, kProbes[i].prologue, kProbes[i].prologueLen)) {
                 eligible_[i] = true;
@@ -141,7 +142,7 @@ public:
             }
         }
         if (matched == 0) {
-            failReason = "no matching verified probes for Groups=" + g_cfgGroups;
+            failReason = std::string("no matching verified probes for Groups=") + g_cfgGroups;
             return false;
         }
         return true;
@@ -169,7 +170,7 @@ public:
         }
         char buf[160];
         snprintf(buf, sizeof buf, "active (%zu probes hooked, %zu yielded to optimizers, Groups=%s)",
-                 installed, yielded, g_cfgGroups.c_str());
+                 installed, yielded, g_cfgGroups);
         detail = buf;
         return installed > 0 ? ModuleStatus::Active : ModuleStatus::Yielded;
     }

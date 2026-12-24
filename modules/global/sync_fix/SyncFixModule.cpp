@@ -11,7 +11,6 @@
 #include "SyncFixCore.h"
 #include "SyncFixTargets.h"
 
-#include <process.h>
 #include <cstdio>
 #include <string>
 
@@ -30,7 +29,7 @@ static const void* g_vtable = nullptr;
 
 static CRITICAL_SECTION g_cs;
 static bool g_csReady = false;
-static Index g_index;
+static Index* g_index = nullptr;  // Immortal process-lifetime index (zero atexit destructor)
 static volatile LONG g_fast = 0;
 
 static bool g_cfgEnable = true;
@@ -46,16 +45,13 @@ static int64_t g_burstNo = 0;
 static bool g_auditPending = false;
 static double g_nsPerStep = 0.0;
 
-static HANDLE g_flushThread = nullptr;
-static HANDLE g_stopEvent = nullptr;
-
 static constexpr const char* kMod = "SyncFix";
 
 static void Disable(const char* why) {
     if (InterlockedExchange(&g_fast, 0) == 1 && g_log) {
         g_log->ModuleSay(kMod, "fast path OFF for session: %s (falling back to vanilla)", why);
     }
-    g_index.Invalidate();
+    if (g_index) g_index->Invalidate();
 }
 
 static void AddBurst(const Burst& d) {
@@ -87,7 +83,7 @@ static void WriteBurstLine(const char* label, int64_t no, const Burst& b) {
     if (!g_log) return;
     uint32_t longest = 0, longestBucket = 0;
     size_t nonEmpty = 0;
-    if (g_index.Valid()) g_index.ChainStats(&longest, &longestBucket, &nonEmpty);
+    if (g_index && g_index->Valid()) g_index->ChainStats(&longest, &longestBucket, &nonEmpty);
     const double delSteps = b.delPosCount
                                 ? 2.0 * static_cast<double>(b.delPosSum) * static_cast<double>(b.unregErased) /
                                       static_cast<double>(b.delPosCount)
@@ -105,7 +101,7 @@ static void WriteBurstLine(const char* label, int64_t no, const Burst& b) {
         static_cast<long long>(b.regAlready), static_cast<long long>(b.regOriginal),
         static_cast<long long>(b.unregCalls), static_cast<long long>(b.unregErased),
         static_cast<long long>(b.unregOriginal),
-        g_index.Valid() ? static_cast<unsigned>(g_index.Size()) : 0u,
+        (g_index && g_index->Valid()) ? static_cast<unsigned>(g_index->Size()) : 0u,
         longest, longestBucket, nonEmpty, b.maxChainSeen,
         static_cast<long long>(b.rehashes), static_cast<long long>(b.rebuilds),
         static_cast<long long>(b.verified), static_cast<long long>(b.mismatches),
@@ -119,23 +115,12 @@ static void FlushBurstLocked() {
     g_auditPending = g_cfgAudit;
 }
 
-static unsigned __stdcall FlushThreadProc(void*) {
-    while (g_stopEvent && WaitForSingleObject(g_stopEvent, 500) == WAIT_TIMEOUT) {
-        if (!g_csReady) continue;
-        EnterCriticalSection(&g_cs);
-        if (g_burst.Any() && Clock::ToMs(Clock::Now() - g_burst.lastQpc) >= static_cast<double>(g_cfgBurstGapMs)) {
-            FlushBurstLocked();
-        }
-        LeaveCriticalSection(&g_cs);
-    }
-    return 0;
-}
-
 static bool EnsureIndex(Table* t, Burst* d) {
-    if (g_index.Matches(t)) return true;
-    const bool hadIndex = g_index.Valid();
+    if (!g_index) return false;
+    if (g_index->Matches(t)) return true;
+    const bool hadIndex = g_index->Valid();
     std::string why;
-    if (!g_index.Rebuild(t, &why)) {
+    if (!g_index->Rebuild(t, &why)) {
         Disable(("table inconsistent: " + why).c_str());
         return false;
     }
@@ -149,10 +134,10 @@ static bool EnsureIndex(Table* t, Burst* d) {
 
 static void RunAudit(Table* t) {
     g_auditPending = false;
-    if (!g_fast || !g_index.Valid()) return;
+    if (!g_fast || !g_index || !g_index->Valid()) return;
     const int64_t a0 = Clock::Now();
     std::string why;
-    if (!g_index.Audit(t, &why)) {
+    if (!g_index->Audit(t, &why)) {
         if (g_log) g_log->ModuleSay(kMod, "AUDIT MISMATCH: %s", why.c_str());
         Disable("audit mismatch");
         return;
@@ -160,7 +145,7 @@ static void RunAudit(Table* t) {
     const int64_t a1 = Clock::Now();
     uint32_t longest = 0, lb = 0;
     size_t nonEmpty = 0;
-    g_index.ChainStats(&longest, &lb, &nonEmpty);
+    g_index->ChainStats(&longest, &lb, &nonEmpty);
     double ns = 0.0;
     if (longest >= 2000 && lb < t->nBuckets) {
         const int64_t w0 = Clock::Now();
@@ -202,7 +187,7 @@ static bool VerifyBefore(Table* t, uint64_t key, void* archive, bool isRegister,
     Node* pred = nullptr;
     uint32_t pos = 0;
     Node* v = VanillaFind(t, key, &pred, &pos);
-    const Index::Entry* e = g_index.Find(key);
+    const Index::Entry* e = g_index->Find(key);
     if ((v != nullptr) != (e != nullptr) || (v && (e->node != v || e->prev != pred))) {
         Mismatch(isRegister ? "register lookup" : "unregister lookup", key, d);
         return false;
@@ -217,7 +202,7 @@ static bool VerifyBefore(Table* t, uint64_t key, void* archive, bool isRegister,
 static bool VerifyAfterInsert(Table* t, uint64_t key, uint32_t countBefore, Burst* d) {
     const uint32_t b = static_cast<uint32_t>(key) % t->nBuckets;
     Node* head = t->buckets[b];
-    if (!head || head->key != key || t->nElements != countBefore + 1 || !g_index.Matches(t)) {
+    if (!head || head->key != key || t->nElements != countBefore + 1 || !g_index->Matches(t)) {
         Mismatch("after insert", key, d);
         return false;
     }
@@ -242,15 +227,15 @@ static bool __fastcall Detour_Register(void* manager, void* archive) {
         if (g_fast && EnsureIndex(t, &d) && VerifyBefore(t, key, archive, true, &d)) {
             const uint32_t countBefore = t->nElements;
             OpInfo info{};
-            Op op = g_index.Register(t, key, archive, g_h, &ret, &info);
+            Op op = g_index->Register(t, key, archive, g_h, &ret, &info);
             if (op == Op::Inconsistent) {
                 std::string why;
-                if (g_index.Rebuild(t, &why)) {
+                if (g_index->Rebuild(t, &why)) {
                     ++d.rebuilds;
                     if (g_log) g_log->ModuleFileLine(kMod, "index inconsistent at register id=0x%016llx - rebuilt",
                                                      static_cast<unsigned long long>(key));
                     info = OpInfo{};
-                    op = g_index.Register(t, key, archive, g_h, &ret, &info);
+                    op = g_index->Register(t, key, archive, g_h, &ret, &info);
                 } else {
                     Disable(("table inconsistent: " + why).c_str());
                 }
@@ -266,7 +251,7 @@ static bool __fastcall Detour_Register(void* manager, void* archive) {
                     d.insChainSum += info.chainBefore;
                     if (info.chainBefore > d.maxChainSeen) d.maxChainSeen = info.chainBefore;
                     if (info.rehashed) ++d.rehashes;
-                    if (!g_index.Valid()) Disable(("index lost after insert: " + g_index.LastError()).c_str());
+                    if (!g_index->Valid()) Disable(("index lost after insert: " + g_index->LastError()).c_str());
                     else if (d.verified) VerifyAfterInsert(t, key, countBefore, &d);
                 } else {
                     ++d.regAlready;
@@ -279,7 +264,7 @@ static bool __fastcall Detour_Register(void* manager, void* archive) {
     if (!done) {
         ret = g_origRegister(manager, archive);
         ++d.regOriginal;
-        if (g_fast && !g_index.Matches(t)) {
+        if (g_fast && !g_index->Matches(t)) {
             try { EnsureIndex(t, &d); } catch (...) { Disable("out of memory in side index"); }
         }
     }
@@ -313,15 +298,15 @@ static void __fastcall Detour_Unregister(void* manager, void* archive) {
     try {
         if (g_fast && EnsureIndex(t, &d) && VerifyBefore(t, key, archive, false, &d)) {
             OpInfo info{};
-            Op op = g_index.Unregister(t, key, archive, g_h, &info);
+            Op op = g_index->Unregister(t, key, archive, g_h, &info);
             if (op == Op::Inconsistent) {
                 std::string why;
-                if (g_index.Rebuild(t, &why)) {
+                if (g_index->Rebuild(t, &why)) {
                     ++d.rebuilds;
                     if (g_log) g_log->ModuleFileLine(kMod, "index inconsistent at unregister id=0x%016llx - rebuilt",
                                                      static_cast<unsigned long long>(key));
                     info = OpInfo{};
-                    op = g_index.Unregister(t, key, archive, g_h, &info);
+                    op = g_index->Unregister(t, key, archive, g_h, &info);
                 } else {
                     Disable(("table inconsistent: " + why).c_str());
                 }
@@ -343,7 +328,7 @@ static void __fastcall Detour_Unregister(void* manager, void* archive) {
     if (!done) {
         g_origUnregister(manager, archive);
         ++d.unregOriginal;
-        if (g_fast && !g_index.Matches(t)) {
+        if (g_fast && !g_index->Matches(t)) {
             try { EnsureIndex(t, &d); } catch (...) { Disable("out of memory in side index"); }
         }
     }
@@ -430,12 +415,10 @@ public:
             return ModuleStatus::Yielded;
         }
 
-        InterlockedExchange(&g_fast, 1);
-        g_stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-        if (g_stopEvent) {
-            g_flushThread = reinterpret_cast<HANDLE>(_beginthreadex(nullptr, 0, &FlushThreadProc, nullptr, 0, nullptr));
-            if (g_flushThread) SetThreadPriority(g_flushThread, THREAD_PRIORITY_BELOW_NORMAL);
+        if (!g_index) {
+            g_index = new Index();
         }
+        InterlockedExchange(&g_fast, 1);
 
         char buf[160];
         snprintf(buf, sizeof buf, "FlatKeyMap active (%d ranges, Verify=%lld, Audit=%d)",
@@ -446,22 +429,16 @@ public:
 
     void Shutdown(ModuleContext& /*ctx*/) override {
         InterlockedExchange(&g_fast, 0);
-        if (g_stopEvent) SetEvent(g_stopEvent);
-        if (g_flushThread) {
-            WaitForSingleObject(g_flushThread, 1500);
-            CloseHandle(g_flushThread);
-            g_flushThread = nullptr;
-        }
-        if (g_stopEvent) {
-            CloseHandle(g_stopEvent);
-            g_stopEvent = nullptr;
-        }
         if (g_csReady) {
             EnterCriticalSection(&g_cs);
             FlushBurstLocked();
             if (g_total.Any()) WriteBurstLine("session total", 0, g_total);
             LeaveCriticalSection(&g_cs);
         }
+    }
+
+    void OnProcessExit() noexcept override {
+        InterlockedExchange(&g_fast, 0);
     }
 
 private:

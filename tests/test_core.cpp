@@ -150,6 +150,13 @@ static void TestHookMux() {
     order.clear();
     assert(mux.DispatchPreClose(nullptr) == 0);
     assert(order.size() == 1 && order[0] == 2);
+
+    // Process-exit emergency bypass must silence observers lock-free.
+    mux.DisableAllObservers();
+    order.clear();
+    assert(mux.DispatchPreClose(nullptr) == 0);
+    mux.DispatchPostClose(nullptr, 0, 0);
+    assert(order.empty());
     printf("PASS: TestHookMux\n");
 }
 

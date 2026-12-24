@@ -45,6 +45,7 @@ static volatile LONG64 g_openedPersistent = 0;
 static volatile LONG64 g_pragmasOk = 0;
 static volatile LONG64 g_pragmasFail = 0;
 static volatile LONG64 g_vtableMismatch = 0;
+static volatile LONG g_active = 0;
 
 static bool BuildModuleImageView(HMODULE mod, ImageView& out) {
     if (!mod) return false;
@@ -62,7 +63,7 @@ static bool BuildModuleImageView(HMODULE mod, ImageView& out) {
 
 static void* __fastcall Detour_CreateConnection(const char* path, int flags, void* logger) {
     void* conn = g_origCreateConnection(path, flags, logger);
-    if (!conn) return nullptr;
+    if (!conn || !g_active) return conn;
 
     // Runtime vtable guard: confirm slot +0x20 is our verified ExecuteSingle before invoking it.
     void* const* vtable = *reinterpret_cast<void* const* const*>(conn);
@@ -150,6 +151,7 @@ public:
             detail = reason.empty() ? "hook install failed" : reason;
             return ModuleStatus::Yielded;
         }
+        InterlockedExchange(&g_active, 1);
         char buf[160];
         snprintf(buf, sizeof buf, "active on DatabaseDLL (cache=%dKiB tempMem=%d debugFast=%d normSync=%d)",
                  g_opts.cacheSizeKiB,
@@ -161,6 +163,7 @@ public:
     }
 
     void Shutdown(ModuleContext& /*ctx*/) override {
+        InterlockedExchange(&g_active, 0);
         const long long total = g_openedMemory + g_openedDebug + g_openedPersistent;
         if (g_log && total > 0) {
             g_log->ModuleSay(kMod,
@@ -173,6 +176,10 @@ public:
                              static_cast<long long>(g_pragmasFail),
                              static_cast<long long>(g_vtableMismatch));
         }
+    }
+
+    void OnProcessExit() noexcept override {
+        InterlockedExchange(&g_active, 0);
     }
 
 private:

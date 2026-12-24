@@ -69,7 +69,7 @@ static volatile LONG g_fast = 0;
 static volatile LONG g_logLines = 0;
 
 static SRWLOCK g_slotLock = SRWLOCK_INIT;
-static WriteSlot g_slots[kMaxSlots];
+static WriteSlot* g_slots = nullptr;  // Immortal process-lifetime array (zero atexit destructor)
 static volatile LONG g_activeSlots = 0;
 
 static volatile LONG64 g_totalFiles = 0;
@@ -79,6 +79,7 @@ static volatile LONG64 g_totalBytes = 0;
 static volatile LONG64 g_totalErrors = 0;
 
 static WriteSlot* FindSlotLocked(GameFile* f) {
+    if (!g_slots) return nullptr;
     for (size_t i = 0; i < kMaxSlots; ++i) {
         if (g_slots[i].inUse && g_slots[i].file == f) return &g_slots[i];
     }
@@ -111,6 +112,7 @@ static void ReleaseSlotLocked(WriteSlot* s) {
 }
 
 static WriteSlot* AcquireSlotLocked(GameFile* f) {
+    if (!g_slots) return nullptr;
     for (size_t i = 0; i < kMaxSlots; ++i) {
         if (!g_slots[i].inUse) {
             WriteSlot& s = g_slots[i];
@@ -240,7 +242,7 @@ static uint32_t __fastcall Detour_WriteFileAtSlice(GameFile* f, uint64_t offset,
 // FastIO's PreClose observer registered into HookMux.
 static uint32_t FastIO_OnPreClose(void* rawFile, void* /*userCtx*/) {
     auto* f = static_cast<GameFile*>(rawFile);
-    if (!f || g_activeSlots == 0) return 0;
+    if (!f || !g_fast || !g_slots || g_activeSlots == 0) return 0;
 
     uint32_t flushErr = 0;
     WriteBufferStats st{};
@@ -282,6 +284,7 @@ static uint32_t FastIO_OnPreClose(void* rawFile, void* /*userCtx*/) {
 }
 
 static void FlushAndFreeAllSlots() {
+    if (!g_slots) return;
     AcquireSRWLockExclusive(&g_slotLock);
     for (size_t i = 0; i < kMaxSlots; ++i) {
         WriteSlot& s = g_slots[i];
@@ -328,6 +331,7 @@ public:
 
     ModuleStatus Install(ModuleContext& ctx, std::string& detail) override {
         g_log = ctx.log;
+        if (!g_slots) g_slots = new WriteSlot[kMaxSlots]();
 
         std::string reason;
         if (!EnsureSharedCloseHook(ctx.mux, ctx.image.MutPtr(tg_->r[kR_Close].rva), &reason)) {
@@ -378,6 +382,10 @@ public:
                              static_cast<double>(g_totalBytes) / (1024.0 * 1024.0),
                              static_cast<long long>(g_totalErrors));
         }
+    }
+
+    void OnProcessExit() noexcept override {
+        InterlockedExchange(&g_fast, 0);
     }
 
 private:
