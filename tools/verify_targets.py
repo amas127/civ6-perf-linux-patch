@@ -164,6 +164,7 @@ def main() -> int:
         ("SaveList", REPO_ROOT / "modules/global/save_list/SaveListTargets.h"),
         ("ModQuery", REPO_ROOT / "modules/global/mod_query/ModQueryTargets.h"),
         ("FastIO",   REPO_ROOT / "modules/global/fast_io/FastIOTargets.h"),
+        ("LoadFast", REPO_ROOT / "modules/global/load_fast/LoadFastTargets.h"),
     ]
     eng_hdr = REPO_ROOT / "modules/global/engine/EngineTargets.h"
 

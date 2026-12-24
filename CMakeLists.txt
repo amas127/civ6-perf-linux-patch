@@ -107,6 +107,7 @@ if(WIN32)
         modules/global/fast_io/FastIOModule.cpp
         modules/global/engine/EngineModule.cpp
         modules/global/sqlite_fast/SqliteFastModule.cpp
+        modules/global/load_fast/LoadFastModule.cpp
     )
 
     add_civ6perf_host(
@@ -218,4 +219,9 @@ else()
     target_include_directories(test_effects_fast PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     target_compile_options(test_effects_fast PRIVATE ${HOST_TEST_FLAGS})
     add_test(NAME gamecore_effects_fast COMMAND test_effects_fast)
+
+    add_executable(test_load_fast tests/test_load_fast.cpp)
+    target_include_directories(test_load_fast PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_options(test_load_fast PRIVATE ${HOST_TEST_FLAGS})
+    add_test(NAME global_load_fast COMMAND test_load_fast)
 endif()
