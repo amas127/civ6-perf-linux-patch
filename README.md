@@ -20,7 +20,7 @@ Instead of shipping a separate static-CRT DLL per feature or bundling `Civ6DllLo
   - `RenderPoolFast`: pre-allocates DX12 transient GPU upload pool chunks (`6 × 2 MiB` triple-buffered) and pre-sizes DX11/DX12 `CommandStream` `UpdateSubresource` staging buffers & invocation arrays (eliminates mid-frame pool reallocation cascades, spinlock GPU upload heap stalls, and synchronous `Renderer.log` writes)
 - **`Civ6PerfLinux_GameCore.dll`** (`Plugins/GameCore/` — `GameCore_XP2` domain):
   - `GreatWorks`: skips unused human `CultureAi_GreatWorks::Execute` search
-  - `PlotScan`: `FastPlotChangedRequirement` + direct-array `FastGetPurchasedPlots` (with POD thread-local telemetry batching)
+  - `PlotScan`: `FastPlotChangedRequirement` + `O(city_plots)` inverted-index `GetPurchasedPlots` (`CityPlotIndex` with lazy dirty-plot reconciliation across all 24 callers, replacing `O(W × H)` full-map scans)
   - `BuildingYields`: `FastFindUpdateChange` + `CityStates` variant
   - `EffectsFast`: devirtualized `RequirementSets::TestAll/TestAny::Test` (inlines `SimpleRequirement::GetState()` across all 330 subclasses) + `O(M+N)` two-pointer merge with zero-allocation existing-subject reuse in `DynamicModifier::UpdateTrackedSubjects`
   - `PathfinderFast`: `O(dirty)` node-flag reset replacing the `O(W × H)` full-map cache-thrashing sweep in `Pathfinder::Instance::GeneratePath` + `O(log N)` L1-cache-friendly `ChunkedOpenSet` replacing the `O(N)` doubly-linked open list (`AddToOpen`/`PopBestOpen`/`UpdateOpen`) with 100% bit-identical tie-breaking
@@ -39,7 +39,7 @@ No changes to `GlobalHost.cpp`, `GameCoreHost.cpp`, `.modinfo`, or packaging scr
 
 ## Tests
 
-Native Linux unit & differential fuzz tests (13 `ctest` suites covering core framework & persistent `Logger`, `FlatKeyMap`/`SyncFix`, `FastIO` write-window, `SaveList` `ReadAheadPool`, `SqliteFast` policy, `LoadFast` XML filter, `FtsFast` transaction batching, `StringInternFast` 8-thread stress test, `SaveFast` chunked `Z_SYNC_FLUSH` zero-over-read roundtrip & 8-thread stress test, `RenderPoolFast` pre-growth & pointer-relocation tests, `Profiler` aggregator, `EffectsFast` 10,000-scenario parity + complexity benchmarks, and `PathfinderFast` 60,000-op open-set + 1,500-search hex A* parity & Huge-map benchmarks):
+Native Linux unit & differential fuzz tests (14 `ctest` suites covering core framework & persistent `Logger`, `FlatKeyMap`/`SyncFix`, `FastIO` write-window, `SaveList` `ReadAheadPool`, `SqliteFast` policy, `LoadFast` XML filter, `FtsFast` transaction batching, `StringInternFast` 8-thread stress test, `SaveFast` chunked `Z_SYNC_FLUSH` zero-over-read roundtrip & 8-thread stress test, `RenderPoolFast` pre-growth & pointer-relocation tests, `Profiler` aggregator, `EffectsFast` 10,000-scenario parity + complexity benchmarks, `PathfinderFast` 60,000-op open-set + 1,500-search hex A* parity & Huge-map benchmarks, and `CityPlotIndex` 4,000-op mutation/query parity & Huge-map benchmarks):
 
 ```bash
 cmake -S . -B build-host -G Ninja

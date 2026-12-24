@@ -9,7 +9,9 @@
 #include "core/Platform.h"
 #include "core/Telemetry.h"
 #include "../GameCoreTargets.h"
+#include "CityPlotIndex.h"
 
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -38,6 +40,10 @@ typedef void*(__fastcall* FnGetPlot)(void* map, unsigned index);
 typedef const char*(__fastcall* FnGetAttrs)(const void* plot);
 typedef void(__fastcall* FnDoInsert)(void* vec, int32_t* pos, const int32_t* value);
 typedef void(__fastcall* FnVecFree)(void* alloc, void* p, size_t bytes);
+typedef void*(__fastcall* FnEditCityAttrs)(void* plot);
+typedef void(__fastcall* FnClearCityAttrs)(void* plot);
+typedef void(__fastcall* FnClearAttrPool)(void* self);
+typedef bool(__fastcall* FnInitAttrPool)(void* self);
 
 enum PlotCtr : size_t {
     kPlotCalls = 0,
@@ -58,10 +64,15 @@ static void* const volatile* g_ppCurrentGame = nullptr;
 static bool g_cfgEnable = true;
 static bool g_cfgFastPlotChanged = true;
 static bool g_cfgFastGetPurchasedPlots = true;
+static bool g_cfgIndexedGetPurchasedPlots = true;
 static int64_t g_cfgVerifyPlotChanged = 0;
 
 static FnGetPurchasedPlots g_gpp = nullptr;
 static FnGetPurchasedPlots g_origGpp = nullptr;
+static FnEditCityAttrs g_origEditCityAttrs = nullptr;
+static FnClearCityAttrs g_origClearCityAttrs = nullptr;
+static FnClearAttrPool g_origClearAttrPool = nullptr;
+static FnInitAttrPool g_origInitAttrPool = nullptr;
 static FnGetIndex g_getIndex = nullptr;
 static FnDoInsert g_doInsert = nullptr;
 static FnVecFree g_vecFree = nullptr;
@@ -74,6 +85,15 @@ static uint8_t* g_plotSite = nullptr;
 static uint8_t* g_plotStub = nullptr;
 static bool g_plotPatched = false;
 static bool g_gppHooked = false;
+static bool g_indexedActive = false;
+
+static SRWLOCK g_indexLock = SRWLOCK_INIT;
+static CityPlotIndex g_cityIndex{};
+static std::atomic<bool> g_indexBuiltFast{false};
+static std::atomic<uint64_t> g_idxFastHits{0};
+static std::atomic<uint64_t> g_idxRebuilds{0};
+static std::atomic<uint64_t> g_idxReconciles{0};
+static std::atomic<uint64_t> g_idxMovedPlots{0};
 
 static volatile LONG64 g_plotVerifyLeft = 0;
 static volatile LONG g_plotMismatchLogged = 0;
@@ -232,6 +252,42 @@ static long long __fastcall Fast_GetPurchasedPlots(void* cityPlots, const void* 
     return result;
 }
 
+static void* __fastcall Detour_EditCityAttrs(void* plot) {
+    void* attr = g_origEditCityAttrs(plot);
+    if (g_indexBuiltFast.load(std::memory_order_acquire)) {
+        AcquireSRWLockExclusive(&g_indexLock);
+        g_cityIndex.MarkPlotDirtyPtr(plot, kPlotStride);
+        ReleaseSRWLockExclusive(&g_indexLock);
+    }
+    return attr;
+}
+
+static void __fastcall Detour_ClearCityAttrs(void* plot) {
+    g_origClearCityAttrs(plot);
+    if (g_indexBuiltFast.load(std::memory_order_acquire)) {
+        AcquireSRWLockExclusive(&g_indexLock);
+        g_cityIndex.MarkPlotDirtyPtr(plot, kPlotStride);
+        ReleaseSRWLockExclusive(&g_indexLock);
+    }
+}
+
+static void __fastcall Detour_ClearAttrPool(void* self) {
+    AcquireSRWLockExclusive(&g_indexLock);
+    g_cityIndex.Invalidate();
+    g_indexBuiltFast.store(false, std::memory_order_release);
+    ReleaseSRWLockExclusive(&g_indexLock);
+    g_origClearAttrPool(self);
+}
+
+static bool __fastcall Detour_InitAttrPool(void* self) {
+    const bool r = g_origInitAttrPool(self);
+    AcquireSRWLockExclusive(&g_indexLock);
+    g_cityIndex.Invalidate();
+    g_indexBuiltFast.store(false, std::memory_order_release);
+    ReleaseSRWLockExclusive(&g_indexLock);
+    return r;
+}
+
 static long long __fastcall Detour_GetPurchasedPlots(void* cityPlots, const void* keyPtr, void* vecPtr) {
     if (!cityPlots || !keyPtr || !vecPtr) return g_origGpp(cityPlots, keyPtr, vecPtr);
     GameVec* vec = static_cast<GameVec*>(vecPtr);
@@ -263,9 +319,9 @@ static long long __fastcall Detour_GetPurchasedPlots(void* cityPlots, const void
     const int8_t wantOwner = static_cast<int8_t>(key->player);
     const int32_t wantCity = key->id;
     const char* defAttr = pool + kOffAttrPoolData;
-    const bool defaultMatches =
-        (static_cast<int8_t>(defAttr[kOffAttrOwner]) == wantOwner &&
-         *reinterpret_cast<const int32_t*>(defAttr + kOffAttrCityId) == wantCity);
+    const int8_t curDefOwner = static_cast<int8_t>(defAttr[kOffAttrOwner]);
+    const int32_t curDefCity = *reinterpret_cast<const int32_t*>(defAttr + kOffAttrCityId);
+    const bool defaultMatches = (curDefOwner == wantOwner && curDefCity == wantCity);
 
     auto pushIdx = [&](int32_t idx) {
         int32_t* end = vec->end;
@@ -276,6 +332,82 @@ static long long __fastcall Detour_GetPurchasedPlots(void* cityPlots, const void
             g_doInsert(vec, end, &idx);
         }
     };
+
+    auto pushSlice = [&](const int32_t* src, uint32_t n) {
+        if (n == 0) return;
+        int32_t* end = vec->end;
+        if (end && vec->cap && static_cast<size_t>(vec->cap - end) >= n) {
+            std::memcpy(end, src, static_cast<size_t>(n) * sizeof(int32_t));
+            vec->end = end + n;
+            return;
+        }
+        for (uint32_t i = 0; i < n; ++i) {
+            pushIdx(src[i]);
+        }
+    };
+
+    // O(city_plots) inverted-index fast path (skips O(W*H) full-map scan for all real cities).
+    if (g_indexedActive && !defaultMatches) {
+        int32_t stackBuf[128];
+        int32_t* heapBuf = nullptr;
+        uint32_t outLen = 0;
+        bool served = false;
+
+        if (g_indexBuiltFast.load(std::memory_order_acquire)) {
+            AcquireSRWLockShared(&g_indexLock);
+            if (g_cityIndex.IsCleanFor(map, plots, count, curDefOwner, curDefCity)) {
+                const int32_t* arr = nullptr;
+                g_cityIndex.Lookup(wantOwner, wantCity, &arr, &outLen);
+                if (outLen <= 128) {
+                    if (outLen > 0) std::memcpy(stackBuf, arr, outLen * sizeof(int32_t));
+                    served = true;
+                } else {
+                    heapBuf = static_cast<int32_t*>(std::malloc(outLen * sizeof(int32_t)));
+                    if (heapBuf) {
+                        std::memcpy(heapBuf, arr, outLen * sizeof(int32_t));
+                        served = true;
+                    }
+                }
+            }
+            ReleaseSRWLockShared(&g_indexLock);
+        }
+
+        if (!served) {
+            AcquireSRWLockExclusive(&g_indexLock);
+            const bool wasBuilt = g_cityIndex.MatchesMap(map, plots, count, curDefOwner, curDefCity);
+            uint32_t reconciled = 0;
+            uint32_t moved = 0;
+            const bool ok = g_cityIndex.ReconcileDirty(map, plots, count, pool, poolCount, &reconciled, &moved);
+            g_indexBuiltFast.store(ok && g_cityIndex.built, std::memory_order_release);
+            if (ok && g_cityIndex.built) {
+                if (!wasBuilt) g_idxRebuilds.fetch_add(1, std::memory_order_relaxed);
+                else if (reconciled > 0) {
+                    g_idxReconciles.fetch_add(reconciled, std::memory_order_relaxed);
+                    if (moved > 0) g_idxMovedPlots.fetch_add(moved, std::memory_order_relaxed);
+                }
+                const int32_t* arr = nullptr;
+                g_cityIndex.Lookup(wantOwner, wantCity, &arr, &outLen);
+                if (outLen <= 128) {
+                    if (outLen > 0) std::memcpy(stackBuf, arr, outLen * sizeof(int32_t));
+                    served = true;
+                } else {
+                    heapBuf = static_cast<int32_t*>(std::malloc(outLen * sizeof(int32_t)));
+                    if (heapBuf) {
+                        std::memcpy(heapBuf, arr, outLen * sizeof(int32_t));
+                        served = true;
+                    }
+                }
+            }
+            ReleaseSRWLockExclusive(&g_indexLock);
+        }
+
+        if (served) {
+            g_idxFastHits.fetch_add(1, std::memory_order_relaxed);
+            pushSlice(heapBuf ? heapBuf : stackBuf, outLen);
+            if (heapBuf) std::free(heapBuf);
+            return static_cast<long long>(vec->end - vec->begin);
+        }
+    }
 
     const char* p = plots + static_cast<size_t>(count) * kPlotStride;
     if (!defaultMatches) {
@@ -368,7 +500,7 @@ class PlotScanModule final : public IPerfModule {
 public:
     const char* Name() const override { return kMod; }
     const char* Description() const override {
-        return "FastPlotChangedRequirement (O(1) single-plot check) + FastGetPurchasedPlots (direct array scan)";
+        return "FastPlotChangedRequirement (O(1) single-plot check) + O(city_plots) indexed GetPurchasedPlots";
     }
     ModuleDomain Domain() const override { return ModuleDomain::GameCore; }
     int Priority() const override { return 20; }
@@ -380,6 +512,8 @@ public:
         g_cfgFastPlotChanged = cfg.GetBool(kMod, "FastPlotChangedRequirement", true, &w);
         if (!w.empty()) { log.ModuleSay(kMod, "config warning: %s", w.c_str()); w.clear(); }
         g_cfgFastGetPurchasedPlots = cfg.GetBool(kMod, "FastGetPurchasedPlots", true, &w);
+        if (!w.empty()) { log.ModuleSay(kMod, "config warning: %s", w.c_str()); w.clear(); }
+        g_cfgIndexedGetPurchasedPlots = cfg.GetBool(kMod, "IndexedGetPurchasedPlots", true, &w);
         if (!w.empty()) { log.ModuleSay(kMod, "config warning: %s", w.c_str()); w.clear(); }
         g_cfgVerifyPlotChanged = cfg.GetInt64(kMod, "VerifyPlotChanged", 0, &w);
         if (!w.empty()) { log.ModuleSay(kMod, "config warning: %s", w.c_str()); w.clear(); }
@@ -428,6 +562,20 @@ public:
                      VerifyRel(img, "AttrJmp", &f) && VerifyRel(img, "AttrCount", &f) &&
                      VerifyRel(img, "AttrData", &f);
             if (!gppOk_) failReason += (failReason.empty() ? "" : "; ") + ("GetPurchasedPlots:" + f);
+
+            indexedOk_ = false;
+            if (gppOk_ && g_cfgIndexedGetPurchasedPlots) {
+                std::string fi;
+                indexedOk_ = VerifyPrologue(img, kP_Plot_EditCityAttrs, &fi) &&
+                             VerifyPrologue(img, kP_Plot_ClearCityAttrs, &fi) &&
+                             VerifyPrologue(img, kP_CityPlots_ClearPool, &fi) &&
+                             VerifyPrologue(img, kP_CityPlots_InitPool, &fi) &&
+                             VerifyRel(img, "EditAttrsAlloc", &fi) &&
+                             VerifyRel(img, "EditAttrsJmp", &fi) &&
+                             VerifyRel(img, "ClearAttrsFree", &fi) &&
+                             VerifyRel(img, "ClearPoolData", &fi) &&
+                             VerifyRel(img, "InitPoolCount", &fi);
+            }
         }
         return plotOk_ || gppOk_;
     }
@@ -448,7 +596,18 @@ public:
         g_plotStub = nullptr;
         g_plotPatched = false;
         g_gppHooked = false;
+        g_indexedActive = false;
         g_origGpp = nullptr;
+        g_origEditCityAttrs = nullptr;
+        g_origClearCityAttrs = nullptr;
+        g_origClearAttrPool = nullptr;
+        g_origInitAttrPool = nullptr;
+        g_cityIndex.Invalidate();
+        g_indexBuiltFast.store(false, std::memory_order_release);
+        g_idxFastHits.store(0, std::memory_order_relaxed);
+        g_idxRebuilds.store(0, std::memory_order_relaxed);
+        g_idxReconciles.store(0, std::memory_order_relaxed);
+        g_idxMovedPlots.store(0, std::memory_order_relaxed);
         g_plotMismatchLogged = 0;
 
         g_doInsert = reinterpret_cast<FnDoInsert>(ctx.image.MutPtr(kPrologues[kP_DoInsertValue].rva));
@@ -481,7 +640,27 @@ public:
                     reinterpret_cast<void**>(&g_origGpp), kMod, &reason)) {
                 g_gppHooked = true;
                 if (g_gpp) g_gpp = g_origGpp;  // keep VerifyPlotChanged / fallback calling untouched vanilla
-                gppState = "on";
+                if (indexedOk_) {
+                    std::string ir;
+                    const bool h1 = ctx.mux->InstallExclusive(
+                        ctx.image.MutPtr(kPrologues[kP_Plot_EditCityAttrs].rva),
+                        reinterpret_cast<void*>(&Detour_EditCityAttrs),
+                        reinterpret_cast<void**>(&g_origEditCityAttrs), kMod, &ir);
+                    const bool h2 = h1 && ctx.mux->InstallExclusive(
+                        ctx.image.MutPtr(kPrologues[kP_Plot_ClearCityAttrs].rva),
+                        reinterpret_cast<void*>(&Detour_ClearCityAttrs),
+                        reinterpret_cast<void**>(&g_origClearCityAttrs), kMod, &ir);
+                    const bool h3 = h2 && ctx.mux->InstallExclusive(
+                        ctx.image.MutPtr(kPrologues[kP_CityPlots_ClearPool].rva),
+                        reinterpret_cast<void*>(&Detour_ClearAttrPool),
+                        reinterpret_cast<void**>(&g_origClearAttrPool), kMod, &ir);
+                    const bool h4 = h3 && ctx.mux->InstallExclusive(
+                        ctx.image.MutPtr(kPrologues[kP_CityPlots_InitPool].rva),
+                        reinterpret_cast<void*>(&Detour_InitAttrPool),
+                        reinterpret_cast<void**>(&g_origInitAttrPool), kMod, &ir);
+                    g_indexedActive = h4;
+                }
+                gppState = g_indexedActive ? "on(indexed)" : "on(direct-scan)";
             } else {
                 gppState = "yielded(" + reason + ")";
             }
@@ -502,6 +681,16 @@ public:
                              static_cast<long long>(g_totals[kPlotVerified]),
                              static_cast<long long>(g_totals[kPlotMismatch]));
         }
+        const uint64_t idxHits = g_idxFastHits.load(std::memory_order_relaxed);
+        if (g_log && idxHits > 0) {
+            g_log->ModuleSay(kMod, "CityPlotIndex summary: indexedHits=%llu rebuilds=%llu dirtyReconciles=%llu plotMoves=%llu",
+                             static_cast<unsigned long long>(idxHits),
+                             static_cast<unsigned long long>(g_idxRebuilds.load(std::memory_order_relaxed)),
+                             static_cast<unsigned long long>(g_idxReconciles.load(std::memory_order_relaxed)),
+                             static_cast<unsigned long long>(g_idxMovedPlots.load(std::memory_order_relaxed)));
+        }
+        g_indexedActive = false;
+        g_indexBuiltFast.store(false, std::memory_order_release);
         g_gppHooked = false;
         g_origGpp = nullptr;
         g_gpp = nullptr;
@@ -510,6 +699,7 @@ public:
 private:
     bool plotOk_ = false;
     bool gppOk_ = false;
+    bool indexedOk_ = false;
 };
 
 REGISTER_GAMECORE_PERF_MODULE(PlotScanModule);
