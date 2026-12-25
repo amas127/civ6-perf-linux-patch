@@ -28,6 +28,7 @@
 #include "HookAPI.h"
 #include "core/Module.h"
 #include "core/Telemetry.h"
+#include "FastDeflate.h"
 #include "SaveFastBuffer.h"
 #include "SaveFastTargets.h"
 
@@ -109,6 +110,7 @@ typedef uint8_t(__fastcall* FnMemBufEnsureCap)(MemoryBuffer* buf, uint64_t cap, 
 typedef void(__fastcall* FnDoGameStateSaveRequest)();
 typedef void(__fastcall* FnUnderlyingReadRaw)(void* self, const ReadRequest* req, void* dst, uint64_t dstCap);
 typedef void(__fastcall* FnUnderlyingWait)(void* self);
+typedef uint32_t(__fastcall* FnUnderlyingWriteRaw)(void* self, const void* ptr, uint64_t len);
 
 static constexpr const char* kMod = "SaveFast";
 static constexpr char kZlibVersion127[] = "1.2.7";
@@ -122,7 +124,9 @@ struct OStreamSlot {
     DWORD ownerTid = 0;
     uint32_t gen = 0;
     bool inUse = false;
+    bool usedFastDeflate = false;
     ZlibWriteCoalescer buf;
+    FastDeflateStream fastDeflate;
     int64_t startQpc = 0;
     int64_t deflateTicks = 0;
 };
@@ -160,11 +164,16 @@ static FnDoGameStateSaveRequest g_origDoSave = nullptr;
 // Config.
 static bool g_cfgEnable = true;
 static int g_cfgCompLevel = 1;  // -1 = vanilla (6), 0..9 = explicit zlib level
+static bool g_cfgFastDeflate = true;  // SIMD/64-bit RFC 1950/1951 compressor when WriteBuffer=1 & CompressionLevel=1
 static bool g_cfgWriteBuffer = true;
 static size_t g_cfgWriteBufBytes = 64 * 1024;
 static bool g_cfgReadAhead = true;
 static size_t g_cfgReadBufBytes = 64 * 1024;
 static std::atomic<bool> g_active{false};
+
+static inline bool UseFastDeflate() noexcept {
+    return g_cfgFastDeflate && g_cfgWriteBuffer && g_cfgCompLevel == 1;
+}
 
 // Immortal heap-allocated slot tables (zero atexit destructors).
 static SRWLOCK g_oLock = SRWLOCK_INIT;
@@ -236,7 +245,12 @@ static OStreamSlot* AcquireOSlot(ZlibStreamObj* s) {
                 ReleaseSRWLockExclusive(&g_oLock);
                 return nullptr;
             }
+            if (UseFastDeflate()) {
+                (void)sl.fastDeflate.EnsureInitialized();
+            }
             sl.buf.Reset();
+            sl.fastDeflate.Reset();
+            sl.usedFastDeflate = false;
             sl.stream = s;
             sl.ownerTid = tid;
             sl.gen = static_cast<uint32_t>(InterlockedIncrement(&g_oGen));
@@ -267,6 +281,8 @@ static void DiscardOSlot(ZlibStreamObj* s) {
         sl->ownerTid = 0;
         sl->gen = static_cast<uint32_t>(InterlockedIncrement(&g_oGen));
         sl->buf.Reset();
+        sl->fastDeflate.Reset();
+        sl->usedFastDeflate = false;
         sl->inUse = false;
     }
     ReleaseSRWLockExclusive(&g_oLock);
@@ -306,6 +322,35 @@ static uint32_t ForwardToVanillaWriteSlice(ZlibStreamObj* s, const void* ptr, si
 }
 
 [[gnu::noinline]]
+static uint32_t WriteChunkToUnderlying(void* under, const uint8_t* chunk, uint32_t chunkLen) {
+    if (!under) return 1;
+    void* const* uvt = *reinterpret_cast<void* const* const*>(under);
+    auto fnWriteRaw = reinterpret_cast<FnUnderlyingWriteRaw>(uvt[5]);  // +0x28
+    uint32_t sz = chunkLen;
+    uint32_t rc = fnWriteRaw(under, &sz, 4);
+    if (rc != 0) return rc;
+    return fnWriteRaw(under, chunk, chunkLen);
+}
+
+[[gnu::noinline]]
+static uint32_t FlushBlockToCompressor(ZlibStreamObj* s, OStreamSlot* sl, const void* data, size_t n) {
+    if (UseFastDeflate() && s->initialized == 0 && s->underlying != nullptr &&
+        sl->fastDeflate.EnsureInitialized()) {
+        sl->usedFastDeflate = true;
+        const int64_t t0 = Clock::Now();
+        void* const under = s->underlying;
+        const uint32_t rc = sl->fastDeflate.Write(
+            static_cast<const uint8_t*>(data), n,
+            [under](const uint8_t* chunk, uint32_t chunkLen) -> uint32_t {
+                return WriteChunkToUnderlying(under, chunk, chunkLen);
+            });
+        sl->deflateTicks += (Clock::Now() - t0);
+        return rc;
+    }
+    return ForwardToVanillaWriteSlice(s, data, n, &sl->deflateTicks);
+}
+
+[[gnu::noinline]]
 static uint32_t BufferedWriteSlow(ZlibStreamObj* s, const void* ptr, size_t len) {
     if (!ptr || len == 0) return 0;
 
@@ -313,7 +358,7 @@ static uint32_t BufferedWriteSlow(ZlibStreamObj* s, const void* ptr, size_t len)
     OStreamSlot* sl = t_fast.lastOSlot;
     if (t_fast.lastOStream == s && sl != nullptr && sl->gen == t_fast.lastOGen && sl->ownerTid != 0) {
         return sl->buf.Write(ptr, len, [s, sl](const void* data, size_t n) {
-            return ForwardToVanillaWriteSlice(s, data, n, &sl->deflateTicks);
+            return FlushBlockToCompressor(s, sl, data, n);
         });
     }
 
@@ -336,14 +381,14 @@ static uint32_t BufferedWriteSlow(ZlibStreamObj* s, const void* ptr, size_t len)
         t_fast.lastOSlot = sl;
         t_fast.lastOGen = sl->gen;
         return sl->buf.Write(ptr, len, [s, sl](const void* data, size_t n) {
-            return ForwardToVanillaWriteSlice(s, data, n, &sl->deflateTicks);
+            return FlushBlockToCompressor(s, sl, data, n);
         });
     }
 
     // Rare cross-thread fallback.
     AcquireSRWLockExclusive(&g_oLock);
     const uint32_t rc = sl->buf.Write(ptr, len, [s, sl](const void* data, size_t n) {
-        return ForwardToVanillaWriteSlice(s, data, n, &sl->deflateTicks);
+        return FlushBlockToCompressor(s, sl, data, n);
     });
     ReleaseSRWLockExclusive(&g_oLock);
     return rc;
@@ -456,12 +501,29 @@ static uint32_t __fastcall Detour_ZlibOFlush(ZlibStreamObj* self) {
     uint64_t appWrites = 0;
     uint64_t flushes = 0;
     uint64_t uncompBytes = 0;
+    uint32_t compBytes = 0;
     int64_t deflateTicks = 0;
+    bool finishedFast = false;
 
     if (sl) {
         drainRc = sl->buf.Flush([self, sl](const void* data, size_t n) {
-            return ForwardToVanillaWriteSlice(self, data, n, &sl->deflateTicks);
+            return FlushBlockToCompressor(self, sl, data, n);
         });
+        if (sl->usedFastDeflate) {
+            finishedFast = true;
+            if (drainRc == 0) {
+                const int64_t t0 = Clock::Now();
+                void* const under = self->underlying;
+                drainRc = sl->fastDeflate.FinishSyncFlush(
+                    [under](const uint8_t* chunk, uint32_t chunkLen) -> uint32_t {
+                        return WriteChunkToUnderlying(under, chunk, chunkLen);
+                    });
+                sl->deflateTicks += (Clock::Now() - t0);
+            }
+            compBytes = static_cast<uint32_t>(sl->fastDeflate.TotalOut());
+            self->zstream.total_out = compBytes;
+            self->initialized = 0;
+        }
         appWrites = sl->buf.AppWrites();
         flushes = sl->buf.Flushes();
         uncompBytes = sl->buf.TotalBytes();
@@ -469,11 +531,14 @@ static uint32_t __fastcall Detour_ZlibOFlush(ZlibStreamObj* self) {
         DiscardOSlot(self);
     }
 
-    const int64_t t0 = Clock::Now();
-    const uint32_t flushRc = g_origOFlush(self);
-    deflateTicks += (Clock::Now() - t0);
+    uint32_t flushRc = 0;
+    if (!finishedFast) {
+        const int64_t t0 = Clock::Now();
+        flushRc = g_origOFlush(self);
+        deflateTicks += (Clock::Now() - t0);
+        compBytes = self->zstream.total_out;
+    }
 
-    const uint32_t compBytes = self->zstream.total_out;
     if (appWrites > 0) {
         InterlockedAdd64(&g_totalOWrites, static_cast<LONG64>(appWrites));
         InterlockedAdd64(&g_totalOFlushes, static_cast<LONG64>(flushes));
@@ -815,7 +880,7 @@ static void __fastcall Detour_DoGameStateSaveRequest() {
         if (g_log) {
             g_log->ModuleFileLine(
                 kMod,
-                "save #%lld: total=%.1f ms (zlib=%.1f ms, %llu writes -> %llu flushes, %.2f MiB -> %.2f MiB, lvl=%d)",
+                "save #%lld: total=%.1f ms (deflate=%.1f ms, %llu writes -> %llu flushes, %.2f MiB -> %.2f MiB, %s)",
                 static_cast<long long>(n),
                 Clock::ToMs(elapsed),
                 Clock::ToMs(t_saveDeflateTicks),
@@ -823,7 +888,7 @@ static void __fastcall Detour_DoGameStateSaveRequest() {
                 static_cast<unsigned long long>(t_saveFlushes),
                 static_cast<double>(t_saveUncompBytes) / 1048576.0,
                 static_cast<double>(t_saveCompBytes) / 1048576.0,
-                g_cfgCompLevel);
+                UseFastDeflate() ? "fastDeflate" : "zlib");
         }
     }
 }
@@ -850,6 +915,9 @@ public:
             log.ModuleSay(kMod, "CompressionLevel=%d out of range [-1..9], clamping to 1", g_cfgCompLevel);
             g_cfgCompLevel = 1;
         }
+
+        g_cfgFastDeflate = cfg.GetBool(kMod, "FastDeflate", true, &w);
+        if (!w.empty()) { log.ModuleSay(kMod, "config warning: %s", w.c_str()); w.clear(); }
 
         g_cfgWriteBuffer = cfg.GetBool(kMod, "WriteBuffer", true, &w);
         if (!w.empty()) { log.ModuleSay(kMod, "config warning: %s", w.c_str()); w.clear(); }
@@ -929,7 +997,8 @@ public:
         g_active.store(true, std::memory_order_release);
 
         char buf[160];
-        snprintf(buf, sizeof buf, "lvl=%d writeBuf=%s(%zuKiB) readAhead=%s(%zuKiB) (%d ranges)",
+        snprintf(buf, sizeof buf, "fastDeflate=%s lvl=%d writeBuf=%s(%zuKiB) readAhead=%s(%zuKiB) (%d ranges)",
+                 UseFastDeflate() ? "on" : "off",
                  g_cfgCompLevel,
                  g_cfgWriteBuffer ? "on" : "off", g_cfgWriteBufBytes / 1024,
                  g_cfgReadAhead ? "on" : "off", g_cfgReadBufBytes / 1024,
