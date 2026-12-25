@@ -110,6 +110,41 @@ static void TestMemoTableSemantics() {
         }
     }
     CHECK(found > 0 && found <= 256, "bounded eviction keeps <= 256 valid entries");
+
+    // High-cardinality GetAdjYield test (6,000 unique entries in 16384-slot table -> ~36.6% load, 0 evictions).
+    cache.BeginJob();
+    for (int32_t p = 0; p < 37; ++p) {
+        for (int32_t adj = 0; adj < 27; ++adj) {
+            for (int32_t y = 0; y < 6; ++y) {
+                const GetAdjYieldKey ak{
+                    0x1000,
+                    0x500000 + static_cast<uintptr_t>(adj) * 0x40,
+                    0x100000 + static_cast<uintptr_t>(p) * 0x50,
+                    1, y, 0
+                };
+                cache.adjYield.Insert(cache.gen, ak, ak.Hash(), p * 1000 + adj * 10 + y);
+            }
+        }
+    }
+    int adjHits = 0;
+    for (int32_t p = 0; p < 37; ++p) {
+        for (int32_t adj = 0; adj < 27; ++adj) {
+            for (int32_t y = 0; y < 6; ++y) {
+                const GetAdjYieldKey ak{
+                    0x1000,
+                    0x500000 + static_cast<uintptr_t>(adj) * 0x40,
+                    0x100000 + static_cast<uintptr_t>(p) * 0x50,
+                    1, y, 0
+                };
+                int32_t got = -1;
+                if (cache.adjYield.Find(cache.gen, ak, ak.Hash(), &got)) {
+                    CHECK(got == p * 1000 + adj * 10 + y, "adjYield high-cardinality value match");
+                    ++adjHits;
+                }
+            }
+        }
+    }
+    CHECK(adjHits == 37 * 27 * 6, "all 5994 unique adjYield entries retained with 0 evictions");
 }
 
 // 3. Multi-threaded lock-free JobCachePool stress test (16 threads x 2000 jobs).

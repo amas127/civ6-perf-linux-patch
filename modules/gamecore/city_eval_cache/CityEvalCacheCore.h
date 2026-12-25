@@ -202,7 +202,8 @@ struct GetAdjYieldKey {
     }
 
     uint64_t Hash() const noexcept {
-        uint64_t h = Mix64(plotPtr ^ adjChangeDef);
+        uint64_t h = Mix64(plotPtr);
+        h = HashCombine(h, adjChangeDef);
         h = HashCombine(h, static_cast<uint64_t>(static_cast<uint32_t>(yieldType)) |
                                (static_cast<uint64_t>(static_cast<uint32_t>(playerId)) << 32));
         return HashCombine(h, mgrPtr ^ (static_cast<uint64_t>(hypoKind) << 56));
@@ -300,7 +301,7 @@ struct JobCache {
 
     MemoTable<ImprovCanBuildKey, uint8_t, 256>    improvCanBuild;
     MemoTable<CanHaveDistrictKey, uint8_t, 2048>  canHaveDistrict;
-    MemoTable<GetAdjYieldKey, int32_t, 4096>      adjYield;
+    MemoTable<GetAdjYieldKey, int32_t, 16384>     adjYield;
     MemoTable<ScoreItemKey, int32_t, 512>         scoreItem;
     MemoTable<ScoreImprovYieldKey, int32_t, 512>  scoreImprovYield;
     MemoTable<ScoreWonderKey, int32_t, 256>       scoreWonder;
