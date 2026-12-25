@@ -153,10 +153,11 @@ struct ImprovCanBuildKey {
     }
 
     uint64_t Hash() const noexcept {
-        uint64_t h = Mix64(static_cast<uint64_t>(static_cast<uint32_t>(improvId)) |
-                           (static_cast<uint64_t>(static_cast<uint32_t>(playerId)) << 32));
-        return HashCombine(h, static_cast<uint64_t>(static_cast<uint32_t>(unitType)) |
-                                  (static_cast<uint64_t>(checkUnits) << 32));
+        const uint64_t a = static_cast<uint64_t>(static_cast<uint32_t>(improvId)) |
+                           (static_cast<uint64_t>(static_cast<uint32_t>(playerId)) << 32);
+        const uint64_t b = static_cast<uint64_t>(static_cast<uint32_t>(unitType)) |
+                           (static_cast<uint64_t>(checkUnits) << 32);
+        return ((a ^ (b * 0x9E3779B97F4A7C15ULL)) * 0xBF58476D1CE4E5B9ULL) >> 24;
     }
 };
 
@@ -178,9 +179,11 @@ struct CanHaveDistrictKey {
     }
 
     uint64_t Hash() const noexcept {
-        uint64_t h = Mix64(plotPtr ^ (static_cast<uint64_t>(static_cast<uint32_t>(districtId)) << 40));
-        h = HashCombine(h, cityPtr ^ (static_cast<uint64_t>(flags4) << 56));
-        return HashCombine(h, mgrPtr ^ static_cast<uint64_t>(static_cast<uint32_t>(playerId)));
+        const uint64_t a = (plotPtr >> 4) ^ (cityPtr >> 5) ^ (mgrPtr >> 6);
+        const uint64_t b = (static_cast<uint64_t>(static_cast<uint32_t>(districtId)) |
+                            (static_cast<uint64_t>(static_cast<uint32_t>(playerId)) << 32)) ^
+                           (static_cast<uint64_t>(flags4) << 56);
+        return ((a ^ (b * 0x9E3779B97F4A7C15ULL)) * 0xBF58476D1CE4E5B9ULL) >> 24;
     }
 };
 
@@ -202,11 +205,11 @@ struct GetAdjYieldKey {
     }
 
     uint64_t Hash() const noexcept {
-        uint64_t h = Mix64(plotPtr);
-        h = HashCombine(h, adjChangeDef);
-        h = HashCombine(h, static_cast<uint64_t>(static_cast<uint32_t>(yieldType)) |
-                               (static_cast<uint64_t>(static_cast<uint32_t>(playerId)) << 32));
-        return HashCombine(h, mgrPtr ^ (static_cast<uint64_t>(hypoKind) << 56));
+        const uint64_t a = (plotPtr >> 4) ^ ((adjChangeDef >> 3) * 0x9E3779B97F4A7C15ULL);
+        const uint64_t b = static_cast<uint64_t>(static_cast<uint32_t>(yieldType)) |
+                           (static_cast<uint64_t>(static_cast<uint32_t>(playerId)) << 24) |
+                           (static_cast<uint64_t>(hypoKind) << 56);
+        return (((a ^ (mgrPtr >> 5)) ^ (b * 0x94D049BB133111EBULL)) * 0xBF58476D1CE4E5B9ULL) >> 24;
     }
 };
 
@@ -230,11 +233,12 @@ struct ScoreItemKey {
     }
 
     uint64_t Hash() const noexcept {
-        uint64_t h = Mix64(static_cast<uint64_t>(static_cast<uint32_t>(itemId)) |
-                           (static_cast<uint64_t>(static_cast<uint32_t>(turns)) << 32));
-        h = HashCombine(h, static_cast<uint64_t>(static_cast<uint32_t>(weight)) |
-                               (static_cast<uint64_t>(static_cast<uint32_t>(maxTurns)) << 32));
-        return HashCombine(h, cityPtr ^ playerPtr ^ modVecPtr);
+        const uint64_t a = static_cast<uint64_t>(static_cast<uint32_t>(itemId)) |
+                           (static_cast<uint64_t>(static_cast<uint32_t>(turns)) << 32);
+        const uint64_t b = static_cast<uint64_t>(static_cast<uint32_t>(weight)) |
+                           (static_cast<uint64_t>(static_cast<uint32_t>(maxTurns)) << 32);
+        return (((a ^ (b * 0x9E3779B97F4A7C15ULL)) ^ ((cityPtr ^ playerPtr ^ modVecPtr) >> 4)) *
+                0xBF58476D1CE4E5B9ULL) >> 24;
     }
 };
 
@@ -256,10 +260,12 @@ struct ScoreImprovYieldKey {
     }
 
     uint64_t Hash() const noexcept {
-        uint64_t h = Mix64(plotPtr ^ (static_cast<uint64_t>(static_cast<uint32_t>(improvId)) << 40));
-        h = HashCombine(h, static_cast<uint64_t>(static_cast<uint32_t>(turns)) |
-                               (static_cast<uint64_t>(static_cast<uint32_t>(weight)) << 32));
-        return HashCombine(h, cityPtr ^ static_cast<uint64_t>(static_cast<uint32_t>(maxTurns)));
+        const uint64_t a = (plotPtr >> 4) ^ (cityPtr >> 5) ^
+                           (static_cast<uint64_t>(static_cast<uint32_t>(improvId)) << 40);
+        const uint64_t b = static_cast<uint64_t>(static_cast<uint32_t>(turns)) |
+                           (static_cast<uint64_t>(static_cast<uint32_t>(weight)) << 32);
+        return (((a ^ (b * 0x9E3779B97F4A7C15ULL)) ^ static_cast<uint64_t>(static_cast<uint32_t>(maxTurns))) *
+                0xBF58476D1CE4E5B9ULL) >> 24;
     }
 };
 
@@ -285,19 +291,116 @@ struct ScoreWonderKey {
     }
 
     uint64_t Hash() const noexcept {
-        uint64_t h = Mix64(static_cast<uint64_t>(static_cast<uint32_t>(buildingId)) |
+        const uint64_t a = static_cast<uint64_t>(static_cast<uint32_t>(buildingId)) |
                            (static_cast<uint64_t>(static_cast<uint32_t>(plotX)) << 16) |
-                           (static_cast<uint64_t>(static_cast<uint32_t>(plotY)) << 40));
-        h = HashCombine(h, static_cast<uint64_t>(static_cast<uint32_t>(turns)) |
-                               (static_cast<uint64_t>(static_cast<uint32_t>(weight)) << 32));
-        return HashCombine(h, cityPtr ^ playerPtr ^ static_cast<uint64_t>(static_cast<uint32_t>(maxTurns)));
+                           (static_cast<uint64_t>(static_cast<uint32_t>(plotY)) << 40);
+        const uint64_t b = static_cast<uint64_t>(static_cast<uint32_t>(turns)) |
+                           (static_cast<uint64_t>(static_cast<uint32_t>(weight)) << 32);
+        return (((a ^ (b * 0x9E3779B97F4A7C15ULL)) ^ ((cityPtr ^ playerPtr) >> 4) ^
+                 static_cast<uint64_t>(static_cast<uint32_t>(maxTurns))) *
+                0xBF58476D1CE4E5B9ULL) >> 24;
     }
 };
 
-// Per-job POD memoization workspace (zero heap allocations, O(1) generation bump reset).
+struct CityGetYieldKey {
+    uintptr_t cityPtr;
+    int32_t yieldType;
+    int32_t arg4;
+
+    bool operator==(const CityGetYieldKey& o) const noexcept {
+        return yieldType == o.yieldType && arg4 == o.arg4 && cityPtr == o.cityPtr;
+    }
+
+    uint64_t Hash() const noexcept {
+        const uint64_t k = (cityPtr >> 4) ^
+                           (static_cast<uint64_t>(static_cast<uint32_t>(yieldType)) << 40) ^
+                           (static_cast<uint64_t>(static_cast<uint32_t>(arg4)) << 24);
+        return (k * 0xBF58476D1CE4E5B9ULL) >> 24;
+    }
+};
+
+struct PlotGetYieldKey {
+    uintptr_t plotPtr;
+    uint32_t packed;  // yieldType (8b) | (playerId+1) (16b) | (bFlag<<24)
+
+    bool operator==(const PlotGetYieldKey& o) const noexcept {
+        return plotPtr == o.plotPtr && packed == o.packed;
+    }
+
+    uint64_t Hash() const noexcept {
+        // Fast single-multiply mix (much cheaper than SplitMix64 on 10M+ plot queries)
+        const uint64_t k = (plotPtr >> 4) ^ (static_cast<uint64_t>(packed) * 0x9E3779B97F4A7C15ULL);
+        return (k * 0xBF58476D1CE4E5B9ULL) >> 24;
+    }
+};
+
+struct HasDistrictKey {
+    uintptr_t cityDistPtr;
+    int32_t districtId;
+    uint8_t flags;  // bit0=bMustBeComplete, bit1=bIncludeReplacements
+
+    bool operator==(const HasDistrictKey& o) const noexcept {
+        return districtId == o.districtId && flags == o.flags && cityDistPtr == o.cityDistPtr;
+    }
+
+    uint64_t Hash() const noexcept {
+        const uint64_t k = (cityDistPtr >> 4) ^
+                           (static_cast<uint64_t>(static_cast<uint32_t>(districtId)) << 24) ^
+                           (static_cast<uint64_t>(flags) << 56);
+        return (k * 0xBF58476D1CE4E5B9ULL) >> 24;
+    }
+};
+
+struct CityCenterEntry {
+    int32_t x;
+    int32_t y;
+    void* plotPtr;
+};
+
+struct LocalCounter {
+    uint64_t hits;
+    uint64_t misses;
+    uint64_t bypass;
+    uint64_t mismatches;
+
+    void Reset() noexcept {
+        hits = 0;
+        misses = 0;
+        bypass = 0;
+        mismatches = 0;
+    }
+};
+
+struct CacheCounter {
+    std::atomic<uint64_t> hits;
+    std::atomic<uint64_t> misses;
+    std::atomic<uint64_t> bypass;
+    std::atomic<uint64_t> mismatches;
+
+    void Merge(const LocalCounter& loc) noexcept {
+        if (loc.hits)       hits.fetch_add(loc.hits, std::memory_order_relaxed);
+        if (loc.misses)     misses.fetch_add(loc.misses, std::memory_order_relaxed);
+        if (loc.bypass)     bypass.fetch_add(loc.bypass, std::memory_order_relaxed);
+        if (loc.mismatches) mismatches.fetch_add(loc.mismatches, std::memory_order_relaxed);
+    }
+};
+
+// Per-job POD memoization workspace (zero heap allocations, O(1) generation bump reset,
+// zero hot-path LOCK INC: plain per-slot counters merged once on job release).
 struct JobCache {
     uint32_t gen;
     uint32_t slotIndex;
+
+    LocalCounter cntImprovCanBuild;
+    LocalCounter cntCanHaveDistrict;
+    LocalCounter cntAdjYield;
+    LocalCounter cntScoreItem;
+    LocalCounter cntScoreImprovYield;
+    LocalCounter cntScoreWonder;
+    LocalCounter cntCityGetYield;
+    LocalCounter cntPlotGetYield;
+    LocalCounter cntHasDistrict;
+    LocalCounter cntNumDistricts;
 
     MemoTable<ImprovCanBuildKey, uint8_t, 256>    improvCanBuild;
     MemoTable<CanHaveDistrictKey, uint8_t, 2048>  canHaveDistrict;
@@ -305,8 +408,22 @@ struct JobCache {
     MemoTable<ScoreItemKey, int32_t, 512>         scoreItem;
     MemoTable<ScoreImprovYieldKey, int32_t, 512>  scoreImprovYield;
     MemoTable<ScoreWonderKey, int32_t, 256>       scoreWonder;
+    MemoTable<CityGetYieldKey, int32_t, 64>       cityGetYield;
+    MemoTable<PlotGetYieldKey, int32_t, 512, 8>   plotGetYield;
+    MemoTable<HasDistrictKey, uint8_t, 64, 4>     hasDistrict;
+    MemoTable<HasDistrictKey, int32_t, 64, 4>     numDistricts;
 
     void BeginJob() noexcept {
+        cntImprovCanBuild.Reset();
+        cntCanHaveDistrict.Reset();
+        cntAdjYield.Reset();
+        cntScoreItem.Reset();
+        cntScoreImprovYield.Reset();
+        cntScoreWonder.Reset();
+        cntCityGetYield.Reset();
+        cntPlotGetYield.Reset();
+        cntHasDistrict.Reset();
+        cntNumDistricts.Reset();
         ++gen;
         if (gen == 0) {
             improvCanBuild.ClearGenerations();
@@ -315,20 +432,75 @@ struct JobCache {
             scoreItem.ClearGenerations();
             scoreImprovYield.ClearGenerations();
             scoreWonder.ClearGenerations();
+            cityGetYield.ClearGenerations();
+            plotGetYield.ClearGenerations();
+            hasDistrict.ClearGenerations();
+            numDistricts.ClearGenerations();
             gen = 1;
         }
     }
 };
 
-// Lock-free static pool of up to 32 concurrent JobCache slots (trivially destructible).
-template <size_t MaxSlots = 32>
-struct JobCachePool {
+// Large per-job plot yield cache + immutable city-center list scoped to AI::RegionEvaluator::Execute
+// and shared across all regions in the same AI::GrandStrategic::DoOffTurn batch.
+struct RegionPlotCache {
+    static constexpr size_t kMaxCityCenters = 512;
+
+    uint32_t gen;
+    uint32_t slotIndex;
+    uint32_t lastBatchGen;
+    bool cityCentersBuilt;
+    bool cityCentersOverflow;
+    uint32_t cityCenterCount;
+    LocalCounter cntPlotGetYield;
+    LocalCounter cntLoyaltyFast;
+    LocalCounter cntSettleScanFast;
+    CityCenterEntry cityCenters[kMaxCityCenters];
+    MemoTable<PlotGetYieldKey, int32_t, 32768, 4> plotGetYield;
+
+    void BeginJob() noexcept {
+        lastBatchGen = 0;
+        cityCentersBuilt = false;
+        cityCentersOverflow = false;
+        cityCenterCount = 0;
+        cntPlotGetYield.Reset();
+        cntLoyaltyFast.Reset();
+        cntSettleScanFast.Reset();
+        ++gen;
+        if (gen == 0) {
+            plotGetYield.ClearGenerations();
+            gen = 1;
+        }
+    }
+
+    void BeginJobForBatch(uint32_t batchGen, bool inBatch) noexcept {
+        cntPlotGetYield.Reset();
+        cntLoyaltyFast.Reset();
+        cntSettleScanFast.Reset();
+        if (inBatch && batchGen != 0 && lastBatchGen == batchGen && gen != 0) {
+            return;  // Reuse warm PlotGetYield & CityCenters across regions of same DoOffTurn!
+        }
+        lastBatchGen = inBatch ? batchGen : 0;
+        cityCentersBuilt = false;
+        cityCentersOverflow = false;
+        cityCenterCount = 0;
+        ++gen;
+        if (gen == 0) {
+            plotGetYield.ClearGenerations();
+            gen = 1;
+        }
+    }
+};
+
+// Lock-free static pool of up to MaxSlots concurrent POD caches (trivially destructible).
+template <typename SlotT, size_t MaxSlots = 32>
+struct StaticCachePool {
     static_assert(MaxSlots >= 1 && MaxSlots <= 32, "MaxSlots must be 1..32");
 
     std::atomic<uint32_t> inUseMask;
-    JobCache slots[MaxSlots];
+    SlotT slots[MaxSlots];
 
-    JobCache* Acquire() noexcept {
+    SlotT* AcquireRaw() noexcept {
         const uint32_t fullMask = (MaxSlots == 32) ? 0xFFFFFFFFu : ((1u << MaxSlots) - 1u);
         uint32_t cur = inUseMask.load(std::memory_order_relaxed);
         for (;;) {
@@ -341,15 +513,20 @@ struct JobCachePool {
             if (inUseMask.compare_exchange_weak(cur, cur | bit,
                                                 std::memory_order_acquire,
                                                 std::memory_order_relaxed)) {
-                JobCache* c = &slots[idx];
+                SlotT* c = &slots[idx];
                 c->slotIndex = idx;
-                c->BeginJob();
                 return c;
             }
         }
     }
 
-    void Release(JobCache* c) noexcept {
+    SlotT* Acquire() noexcept {
+        SlotT* c = AcquireRaw();
+        if (c) c->BeginJob();
+        return c;
+    }
+
+    void Release(SlotT* c) noexcept {
         if (!c) return;
         const uint32_t idx = c->slotIndex;
         if (idx >= MaxSlots) return;
@@ -357,15 +534,15 @@ struct JobCachePool {
     }
 };
 
-struct CacheCounter {
-    std::atomic<uint64_t> hits;
-    std::atomic<uint64_t> misses;
-    std::atomic<uint64_t> bypass;
-    std::atomic<uint64_t> mismatches;
-};
+template <size_t MaxSlots = 32>
+using JobCachePool = StaticCachePool<JobCache, MaxSlots>;
+
+template <size_t MaxSlots = 16>
+using RegionCachePool = StaticCachePool<RegionPlotCache, MaxSlots>;
 
 struct CityEvalStats {
     std::atomic<uint64_t> jobs;
+    std::atomic<uint64_t> regionJobs;
     std::atomic<uint64_t> poolExhausted;
     CacheCounter improvCanBuild;
     CacheCounter canHaveDistrict;
@@ -373,6 +550,12 @@ struct CityEvalStats {
     CacheCounter scoreItem;
     CacheCounter scoreImprovYield;
     CacheCounter scoreWonder;
+    CacheCounter cityGetYield;
+    CacheCounter plotGetYield;
+    CacheCounter hasDistrict;
+    CacheCounter numDistricts;
+    CacheCounter loyaltyFast;
+    CacheCounter settleScanFast;
 };
 
 }  // namespace civ6perf::city_eval_cache

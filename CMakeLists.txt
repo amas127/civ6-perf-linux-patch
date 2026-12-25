@@ -139,6 +139,9 @@ if(WIN32)
         modules/gamecore/building_yields/BuildingYieldsModule.cpp
         modules/gamecore/effects_fast/EffectsFastModule.cpp
         modules/gamecore/pathfinder_fast/PathfinderFastModule.cpp
+        modules/gamecore/def_find_fast/DefFindFastModule.cpp
+        modules/gamecore/improvement_table_fast/ImprovementTableModule.cpp
+        modules/gamecore/rules_table_fast/RulesTableModule.cpp
         modules/gamecore/city_eval_cache/CityEvalCacheModule.cpp
         modules/gamecore/sync_tracked_fast/SyncTrackedModule.cpp
         modules/gamecore/trade_path_fast/TradePathModule.cpp
@@ -327,4 +330,25 @@ else()
     target_compile_options(test_trade_path_fast PRIVATE ${HOST_TEST_FLAGS} -pthread)
     target_link_libraries(test_trade_path_fast PRIVATE pthread)
     add_test(NAME gamecore_trade_path_fast COMMAND test_trade_path_fast)
+
+    add_executable(test_def_find_fast tests/test_def_find_fast.cpp)
+    target_include_directories(test_def_find_fast PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_options(test_def_find_fast PRIVATE ${HOST_TEST_FLAGS} -pthread)
+    target_link_libraries(test_def_find_fast PRIVATE pthread)
+    add_test(NAME gamecore_def_find_fast COMMAND test_def_find_fast)
+
+    add_executable(test_improvement_table_fast tests/test_improvement_table_fast.cpp)
+    target_include_directories(test_improvement_table_fast PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_options(test_improvement_table_fast PRIVATE ${HOST_TEST_FLAGS})
+    add_test(NAME gamecore_improvement_table_fast COMMAND test_improvement_table_fast)
+
+    add_executable(test_rules_table_fast tests/test_rules_table_fast.cpp)
+    target_include_directories(test_rules_table_fast PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_options(test_rules_table_fast PRIVATE ${HOST_TEST_FLAGS})
+    add_test(NAME gamecore_rules_table_fast COMMAND test_rules_table_fast)
+
+    add_executable(test_great_works_knapsack tests/test_great_works_knapsack.cpp)
+    target_include_directories(test_great_works_knapsack PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_options(test_great_works_knapsack PRIVATE ${HOST_TEST_FLAGS})
+    add_test(NAME gamecore_great_works_knapsack COMMAND test_great_works_knapsack)
 endif()

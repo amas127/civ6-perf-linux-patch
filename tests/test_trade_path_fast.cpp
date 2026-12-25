@@ -223,11 +223,41 @@ static void TestPoolConcurrencyAndBatchSim() {
                 hitPct);
 }
 
+// 5. Verify direct-indexed flat edge indexing (including X-seam wraparound & tunnel rejection).
+static void TestFlatEdgeIndexAndTables() {
+    const int32_t W = 60, H = 38, N = W * H;
+    // All 8 adjacent offsets map to distinct indices in [pIdx*8 .. pIdx*8+7].
+    uint8_t seen[8]{};
+    const int32_t pIdx = 10 * W + 15;
+    for (int dy = -1; dy <= 1; ++dy) {
+        for (int dx = -1; dx <= 1; ++dx) {
+            const int32_t idx = FastEdgeIndex(15, 10, static_cast<int16_t>(15 + dx),
+                                              static_cast<int16_t>(10 + dy), W, N);
+            if (dx == 0 && dy == 0) {
+                CHECK(idx == -1, "self-edge rejected");
+            } else {
+                CHECK(idx >= pIdx * 8 && idx < pIdx * 8 + 8, "adjacent edge in parent range");
+                const int slot = idx - pIdx * 8;
+                CHECK(seen[slot] == 0, "distinct slot per direction");
+                seen[slot] = 1;
+            }
+        }
+    }
+    // X-wraparound: (0, 5) -> (59, 5) has dx=-1; (59, 5) -> (0, 5) has dx=+1.
+    CHECK(FastEdgeIndex(0, 5, 59, 5, W, N) >= 0, "left wraparound accepted");
+    CHECK(FastEdgeIndex(59, 5, 0, 5, W, N) >= 0, "right wraparound accepted");
+    CHECK(FastEdgeIndex(0, 5, 59, 5, W, N) != FastEdgeIndex(0, 5, 1, 5, W, N), "wraparound distinct from +1");
+    // Mountain tunnel teleport (|dx| > 1) rejected -> falls back to MemoTable.
+    CHECK(FastEdgeIndex(10, 10, 14, 10, W, N) == -1, "tunnel jump rejected");
+    CHECK(FastEdgeIndex(10, 10, 10, 13, W, N) == -1, "vertical jump rejected");
+}
+
 int main() {
     TestMovesAlgebraExhaustive();
     TestBatchAndStandaloneScoping();
     TestKeyDiscrimination();
     TestPoolConcurrencyAndBatchSim();
+    TestFlatEdgeIndexAndTables();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "FAILED: %d failure(s)\n", g_failures);

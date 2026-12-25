@@ -48,6 +48,7 @@ static bool g_cfgEnable = true;
 static int g_cfgVerify = 0;
 
 static DWORD g_tlsIndex = TLS_OUT_OF_INDEXES;
+static bool  g_useFastTebTls = false;
 static std::atomic<bool> g_active{false};
 static std::atomic<int64_t> g_verifyRemaining{0};
 
@@ -62,11 +63,29 @@ static OwnerVersionTable g_versions{};
 static DirtyCachePool<32> g_pool{};
 static SyncTrackedStats g_stats{};
 
+static inline void* ReadWin64TebTlsSlot(DWORD idx) noexcept {
+    void* val = nullptr;
+    const uintptr_t off = 0x1480u + static_cast<uintptr_t>(idx) * 8u;
+    __asm__ __volatile__("movq %%gs:(%1), %0" : "=r"(val) : "r"(off));
+    return val;
+}
+
+static bool VerifyFastTebTls(DWORD idx) noexcept {
+    if (idx >= 64) return false;
+    void* saved = TlsGetValue(idx);
+    void* sentinel = reinterpret_cast<void*>(static_cast<uintptr_t>(0x5A5A5A5A12345678ULL));
+    TlsSetValue(idx, sentinel);
+    const bool ok = (ReadWin64TebTlsSlot(idx) == sentinel);
+    TlsSetValue(idx, saved);
+    return ok;
+}
+
 inline TrackedDirtyCache* GetThreadCache() noexcept {
-    if (__builtin_expect(!g_active.load(std::memory_order_acquire), 0)) return nullptr;
+    if (__builtin_expect(!g_active.load(std::memory_order_relaxed), 0)) return nullptr;
     const DWORD idx = g_tlsIndex;
     if (__builtin_expect(idx == TLS_OUT_OF_INDEXES, 0)) return nullptr;
-    auto* cache = static_cast<TrackedDirtyCache*>(TlsGetValue(idx));
+    auto* cache = static_cast<TrackedDirtyCache*>(
+        g_useFastTebTls ? ReadWin64TebTlsSlot(idx) : TlsGetValue(idx));
     if (__builtin_expect(cache != nullptr, 1)) return cache;
     cache = g_pool.ClaimThreadSlot();
     if (!cache) {
@@ -128,7 +147,6 @@ static void* __fastcall Detour_TrackedFieldEdit(void* field) {
     auto* fb = static_cast<uint8_t*>(field);
     void* owner = *reinterpret_cast<void* const*>(fb + kOffFieldOwner);
     if (__builtin_expect(!owner, 0)) {
-        g_stats.nullOwnerFast.fetch_add(1, std::memory_order_relaxed);
         return fb + kOffFieldValue;
     }
 
@@ -140,11 +158,11 @@ static void* __fastcall Detour_TrackedFieldEdit(void* field) {
     uint64_t head = 0, size = 0;
     uint32_t ver = 0;
     if (__builtin_expect(CheckHitAndOptionalVerify(cache, field, owner, head, size, ver), 1)) {
-        g_stats.editHits.fetch_add(1, std::memory_order_relaxed);
+        ++cache->editHits;
         return fb + kOffFieldValue;
     }
 
-    g_stats.editMisses.fetch_add(1, std::memory_order_relaxed);
+    ++cache->editMisses;
     void* ret = g_origTrackedEdit(field);
     RecordAfterVanilla(cache, field, owner, ver);
     return ret;
@@ -154,7 +172,6 @@ static void __fastcall Detour_TrackedSetInt(void* field, const uint32_t* valPtr)
     auto* fb = static_cast<uint8_t*>(field);
     void* owner = *reinterpret_cast<void* const*>(fb + kOffFieldOwner);
     if (__builtin_expect(!owner, 0)) {
-        g_stats.nullOwnerFast.fetch_add(1, std::memory_order_relaxed);
         *reinterpret_cast<uint32_t*>(fb + kOffFieldValue) = *valPtr;
         return;
     }
@@ -168,12 +185,12 @@ static void __fastcall Detour_TrackedSetInt(void* field, const uint32_t* valPtr)
     uint64_t head = 0, size = 0;
     uint32_t ver = 0;
     if (__builtin_expect(CheckHitAndOptionalVerify(cache, field, owner, head, size, ver), 1)) {
-        g_stats.setIntHits.fetch_add(1, std::memory_order_relaxed);
+        ++cache->setIntHits;
         *reinterpret_cast<uint32_t*>(fb + kOffFieldValue) = *valPtr;
         return;
     }
 
-    g_stats.setIntMisses.fetch_add(1, std::memory_order_relaxed);
+    ++cache->setIntMisses;
     g_origTrackedSetInt(field, valPtr);
     RecordAfterVanilla(cache, field, owner, ver);
 }
@@ -186,7 +203,6 @@ static void __fastcall Detour_TrackedSetInt2(void* field, const uint32_t* valPtr
     }
     void* owner = *reinterpret_cast<void* const*>(fb + kOffFieldOwner);
     if (__builtin_expect(!owner, 0)) {
-        g_stats.nullOwnerFast.fetch_add(1, std::memory_order_relaxed);
         *reinterpret_cast<uint32_t*>(fb + kOffFieldValue) = *valPtr;
         return;
     }
@@ -200,12 +216,12 @@ static void __fastcall Detour_TrackedSetInt2(void* field, const uint32_t* valPtr
     uint64_t head = 0, size = 0;
     uint32_t ver = 0;
     if (__builtin_expect(CheckHitAndOptionalVerify(cache, field, owner, head, size, ver), 1)) {
-        g_stats.setInt2Hits.fetch_add(1, std::memory_order_relaxed);
+        ++cache->setInt2Hits;
         *reinterpret_cast<uint32_t*>(fb + kOffFieldValue) = *valPtr;
         return;
     }
 
-    g_stats.setInt2Misses.fetch_add(1, std::memory_order_relaxed);
+    ++cache->setInt2Misses;
     g_origTrackedSetInt2(field, valPtr);
     RecordAfterVanilla(cache, field, owner, ver);
 }
@@ -214,7 +230,6 @@ static void __fastcall Detour_TrackedSetBool(void* field, const uint8_t* valPtr)
     auto* fb = static_cast<uint8_t*>(field);
     void* owner = *reinterpret_cast<void* const*>(fb + kOffFieldOwner);
     if (__builtin_expect(!owner, 0)) {
-        g_stats.nullOwnerFast.fetch_add(1, std::memory_order_relaxed);
         fb[kOffFieldValue] = *valPtr;
         return;
     }
@@ -228,12 +243,12 @@ static void __fastcall Detour_TrackedSetBool(void* field, const uint8_t* valPtr)
     uint64_t head = 0, size = 0;
     uint32_t ver = 0;
     if (__builtin_expect(CheckHitAndOptionalVerify(cache, field, owner, head, size, ver), 1)) {
-        g_stats.setBoolHits.fetch_add(1, std::memory_order_relaxed);
+        ++cache->setBoolHits;
         fb[kOffFieldValue] = *valPtr;
         return;
     }
 
-    g_stats.setBoolMisses.fetch_add(1, std::memory_order_relaxed);
+    ++cache->setBoolMisses;
     g_origTrackedSetBool(field, valPtr);
     RecordAfterVanilla(cache, field, owner, ver);
 }
@@ -241,7 +256,6 @@ static void __fastcall Detour_TrackedSetBool(void* field, const uint8_t* valPtr)
 static void __fastcall Detour_SyncObjectDtor(void* owner) {
     const uint64_t addr = reinterpret_cast<uint64_t>(owner);
     g_versions.OnOwnerDestroyed(addr);
-    g_stats.dtorInvals.fetch_add(1, std::memory_order_relaxed);
     g_origSyncObjectDtor(owner);
     g_versions.OnOwnerDestroyed(addr);
 }
@@ -329,6 +343,7 @@ public:
             return ModuleStatus::Yielded;
         }
 
+        g_useFastTebTls = VerifyFastTebTls(g_tlsIndex);
         g_active.store(true, std::memory_order_release);
 
         char buf[128];
@@ -345,14 +360,22 @@ public:
         }
         if (!g_log) return;
 
-        const uint64_t eH = g_stats.editHits.load(std::memory_order_relaxed);
-        const uint64_t eM = g_stats.editMisses.load(std::memory_order_relaxed);
-        const uint64_t iH = g_stats.setIntHits.load(std::memory_order_relaxed);
-        const uint64_t iM = g_stats.setIntMisses.load(std::memory_order_relaxed);
-        const uint64_t i2H = g_stats.setInt2Hits.load(std::memory_order_relaxed);
-        const uint64_t i2M = g_stats.setInt2Misses.load(std::memory_order_relaxed);
-        const uint64_t bH = g_stats.setBoolHits.load(std::memory_order_relaxed);
-        const uint64_t bM = g_stats.setBoolMisses.load(std::memory_order_relaxed);
+        uint64_t eH = g_stats.editHits.load(std::memory_order_relaxed);
+        uint64_t eM = g_stats.editMisses.load(std::memory_order_relaxed);
+        uint64_t iH = g_stats.setIntHits.load(std::memory_order_relaxed);
+        uint64_t iM = g_stats.setIntMisses.load(std::memory_order_relaxed);
+        uint64_t i2H = g_stats.setInt2Hits.load(std::memory_order_relaxed);
+        uint64_t i2M = g_stats.setInt2Misses.load(std::memory_order_relaxed);
+        uint64_t bH = g_stats.setBoolHits.load(std::memory_order_relaxed);
+        uint64_t bM = g_stats.setBoolMisses.load(std::memory_order_relaxed);
+        const size_t nThreads = g_pool.ClaimedCount();
+        for (size_t i = 0; i < nThreads; ++i) {
+            const auto& sl = g_pool.Slot(i);
+            eH += sl.editHits;     eM += sl.editMisses;
+            iH += sl.setIntHits;   iM += sl.setIntMisses;
+            i2H += sl.setInt2Hits; i2M += sl.setInt2Misses;
+            bH += sl.setBoolHits;  bM += sl.setBoolMisses;
+        }
         const uint64_t totH = eH + iH + i2H + bH;
         const uint64_t totM = eM + iM + i2M + bM;
         if (totH + totM > 0) {

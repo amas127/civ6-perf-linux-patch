@@ -112,10 +112,23 @@ public:
 
     void Reset() noexcept {
         std::memset(sets_, 0, sizeof(sets_));
+        editHits = editMisses = 0;
+        setIntHits = setIntMisses = 0;
+        setInt2Hits = setInt2Misses = 0;
+        setBoolHits = setBoolMisses = 0;
     }
 
+    uint64_t editHits{0};
+    uint64_t editMisses{0};
+    uint64_t setIntHits{0};
+    uint64_t setIntMisses{0};
+    uint64_t setInt2Hits{0};
+    uint64_t setInt2Misses{0};
+    uint64_t setBoolHits{0};
+    uint64_t setBoolMisses{0};
+
     static inline size_t SetIndex(uint64_t field) noexcept {
-        return static_cast<size_t>(Mix64(field >> 3)) & kSetMask;
+        return static_cast<size_t>(((field >> 3) * 0x9E3779B97F4A7C15ULL) >> 53) & kSetMask;
     }
 
     inline bool Lookup(uint64_t field, uint64_t owner, uint64_t head,
@@ -183,6 +196,8 @@ public:
         const size_t c = count_.load(std::memory_order_relaxed);
         return (c < MaxThreads) ? c : MaxThreads;
     }
+
+    const TrackedDirtyCache& Slot(size_t i) const noexcept { return caches_[i]; }
 
 private:
     std::atomic<size_t> count_{0};

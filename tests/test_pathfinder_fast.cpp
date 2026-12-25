@@ -1,6 +1,7 @@
 // Native differential, stress, and benchmark tests for PathfinderFastCore.
 
 #include "modules/gamecore/pathfinder_fast/PathfinderFastCore.h"
+#include "modules/gamecore/pathfinder_fast/ZocCacheCore.h"
 
 #include <atomic>
 #include <cassert>
@@ -834,12 +835,73 @@ static void BenchmarkHugeMap() {
     fast.Destroy();
 }
 
+static void TestZocCache() {
+    static ZocCachePool<4> pool{};
+    pool.ResetAll();
+
+    ZocSearchCache* c = pool.Acquire(60, 38);
+    assert(c != nullptr);
+    const ZocMetaKey m1{0, 1, 2, 0};
+    const ZocMetaKey m2{1, 1, 2, 0};
+
+    c->EnsureMeta(m1);
+    const int32_t idx = c->PlotIndex(12, 7);
+    assert(idx == 7 * 60 + 12);
+    assert(c->LookupIndex(idx) == ZocState::Unknown);
+    c->StoreIndex(idx, ZocState::NoZoc);
+    assert(c->LookupIndex(idx) == ZocState::NoZoc);
+
+    // Changing meta invalidates all cached entries in O(1).
+    c->EnsureMeta(m2);
+    assert(c->LookupIndex(idx) == ZocState::Unknown);
+    c->StoreIndex(idx, ZocState::HasZoc);
+    assert(c->LookupIndex(idx) == ZocState::HasZoc);
+
+    // Out-of-bounds coordinates return -1.
+    assert(c->PlotIndex(-1, 0) == -1);
+    assert(c->PlotIndex(60, 0) == -1);
+    assert(c->PlotIndex(0, 38) == -1);
+
+    pool.Release(c);
+
+    // Re-acquiring bumps gen and invalidates prior entries.
+    ZocSearchCache* c2 = pool.Acquire(60, 38);
+    assert(c2 == c);
+    assert(c2->LookupIndex(idx) == ZocState::Unknown);
+    pool.Release(c2);
+
+    // Non-wrapped hex adjacency check matches exact 6 axial neighbors for both even and odd rows.
+    for (int ay = 2; ay <= 5; ++ay) {
+        for (int ax = 2; ax <= 5; ++ax) {
+            int adjCount = 0;
+            for (int by = 0; by <= 7; ++by) {
+                for (int bx = 0; bx <= 7; ++bx) {
+                    const bool fast = AreNonWrappedHexAdjacent(ax, ay, bx, by);
+                    bool exact = false;
+                    const int baseX = ax - HexFloorDiv2(ay);
+                    for (int d = 0; d < 6; ++d) {
+                        const int ny = ay + kHexDy[d];
+                        const int nx = baseX + kHexDx[d] + HexFloorDiv2(ny);
+                        if (nx == bx && ny == by) exact = true;
+                    }
+                    assert(fast == exact);
+                    if (fast) ++adjCount;
+                }
+            }
+            assert(adjCount == 6);
+        }
+    }
+    assert(!AreNonWrappedHexAdjacent(0, 0, 59, 0));  // wrap-around falls back to vanilla
+    assert(!AreNonWrappedHexAdjacent(-1, 0, 0, 0));
+}
+
 }  // namespace
 
 int main() {
     TestChunkedOpenSetDifferential();
     TestEndToEndHexAStarDifferential();
     TestRegistryConcurrency();
+    TestZocCache();
     BenchmarkHugeMap();
     return 0;
 }

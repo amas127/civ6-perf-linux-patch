@@ -17,6 +17,7 @@
 #include "core/Module.h"
 #include "../GameCoreTargets.h"
 #include "PathfinderFastCore.h"
+#include "ZocCacheCore.h"
 
 #include <atomic>
 #include <cstdio>
@@ -46,6 +47,13 @@ typedef int32_t(__fastcall* FnNodeUpdateFunc)(void* ctx, PFNode* parent, PFNode*
 typedef int32_t(__fastcall* FnOpenCloseFunc)(void* ctx, PFNode* refNode, PFNode* node, int32_t action, void* userData, PFInstance* pf);
 typedef int32_t(__fastcall* FnNumJumpNodes)(void* ctx, PFNode* parent, PFInstance* pf);
 typedef int32_t(__fastcall* FnGetJumpNode)(void* ctx, PFNode* parent, int32_t idx, int32_t* outX, int32_t* outY, PFInstance* pf);
+typedef uint8_t(__fastcall* FnIsSlowedByZOC0)(void* formation, void* arg2, const void* toPlot, void* fromPlot, const void* moveInfo);
+typedef uint8_t(__fastcall* FnIsSlowedByZOC1)(void* unit, void* arg2, const void* toPlot, void* fromPlot);
+typedef uint8_t(__fastcall* FnIsInEnemyZOC)(void* moveRules, int32_t playerId, int32_t domain, int32_t param4,
+                                            const int32_t* coord3, void* fromPlot, uint8_t stackFull);
+typedef void*(__fastcall* FnGetMoveRules)();
+typedef int32_t(__fastcall* FnGetUnitInt)(void* unit);
+typedef void(__fastcall* FnCrossingPortal)(void* moveRules, void* stepInfo);
 
 static constexpr const char* kMod = "PathfinderFast";
 
@@ -53,6 +61,8 @@ static Logger* g_log = nullptr;
 static bool g_cfgEnable = true;
 static bool g_cfgFastReset = true;
 static bool g_cfgFastOpenSet = true;
+static bool g_cfgZocCache = true;
+static int g_cfgVerify = 0;
 
 static FnGeneratePath   g_origGeneratePath = nullptr;
 static FnCreateChildren g_origCreateChildren = nullptr;
@@ -62,9 +72,21 @@ static FnUpdateOpen     g_origUpdateOpen = nullptr;
 static FnFreeNodes      g_origFreeNodes = nullptr;
 static FnStep           g_fnStep = nullptr;
 static FnLinkChild      g_fnLinkChild = nullptr;
+static FnIsSlowedByZOC0 g_origIsSlowed0 = nullptr;
+static FnIsSlowedByZOC1 g_origIsSlowed1 = nullptr;
+static FnIsInEnemyZOC   g_fnIsInEnemyZOC = nullptr;
+static FnGetMoveRules   g_fnGetMoveRules = nullptr;
+static FnGetUnitInt     g_fnGetUnitParam4 = nullptr;
+static FnGetUnitInt     g_fnGetUnitLayer = nullptr;
+static FnCrossingPortal g_origCrossingPortal = nullptr;
 
-// Trivially destructible global registry & counters (zero atexit destructors).
+// Trivially destructible global registry, ZOC cache pool & counters (zero atexit destructors).
 static InstanceRegistry<1024> g_registry{};
+static ZocCachePool<16>       g_zocPool{};
+static DWORD                  g_zocTlsIndex = TLS_OUT_OF_INDEXES;
+static bool                   g_fastTebTls = false;
+static std::atomic<int32_t>   g_activeZocSearches{0};
+static std::atomic<int64_t>   g_verifyRemaining{0};
 
 struct PodPfStats {
     std::atomic<uint64_t> searches{0};
@@ -77,9 +99,185 @@ struct PodPfStats {
     std::atomic<uint64_t> openPops{0};
     std::atomic<uint64_t> openUpdates{0};
     std::atomic<uint64_t> registryMisses{0};
+    std::atomic<uint64_t> zocNoZocHits{0};
+    std::atomic<uint64_t> zocHasZocHits{0};
+    std::atomic<uint64_t> zocMissNoZoc{0};
+    std::atomic<uint64_t> zocMissHasZoc{0};
+    std::atomic<uint64_t> zocMismatches{0};
 };
 
 static PodPfStats g_stats{};
+
+inline bool ConsumeVerifyBudget() noexcept {
+    int64_t rem = g_verifyRemaining.load(std::memory_order_relaxed);
+    if (__builtin_expect(rem <= 0, 1)) return false;
+    while (rem > 0) {
+        if (g_verifyRemaining.compare_exchange_weak(rem, rem - 1, std::memory_order_relaxed)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+inline void* FastTlsGet(DWORD idx) noexcept {
+#if defined(__x86_64__)
+    if (__builtin_expect(g_fastTebTls && idx < 64u, 1)) {
+        void* val;
+        const size_t off = 0x1480u + static_cast<size_t>(idx) * 8u;
+        __asm__ volatile("movq %%gs:(%1), %0" : "=r"(val) : "r"(off));
+        return val;
+    }
+#endif
+    return TlsGetValue(idx);
+}
+
+inline ZocSearchCache* CurrentZocCache() noexcept {
+    if (__builtin_expect(g_activeZocSearches.load(std::memory_order_relaxed) == 0, 1)) {
+        return nullptr;
+    }
+    return static_cast<ZocSearchCache*>(FastTlsGet(g_zocTlsIndex));
+}
+
+struct ZocScopeGuard {
+    ZocSearchCache* slot = nullptr;
+    void* prev = nullptr;
+
+    ZocScopeGuard(int32_t w, int32_t h) noexcept {
+        if (g_cfgZocCache && g_zocTlsIndex != TLS_OUT_OF_INDEXES) {
+            slot = g_zocPool.Acquire(w, h);
+            if (slot) {
+                prev = TlsGetValue(g_zocTlsIndex);
+                TlsSetValue(g_zocTlsIndex, slot);
+                g_activeZocSearches.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+    }
+
+    ~ZocScopeGuard() noexcept {
+        if (slot) {
+            g_activeZocSearches.fetch_sub(1, std::memory_order_relaxed);
+            TlsSetValue(g_zocTlsIndex, prev);
+            if (slot->stats.noZocHits)    g_stats.zocNoZocHits.fetch_add(slot->stats.noZocHits, std::memory_order_relaxed);
+            if (slot->stats.hasZocHits)   g_stats.zocHasZocHits.fetch_add(slot->stats.hasZocHits, std::memory_order_relaxed);
+            if (slot->stats.missesNoZoc)  g_stats.zocMissNoZoc.fetch_add(slot->stats.missesNoZoc, std::memory_order_relaxed);
+            if (slot->stats.missesHasZoc) g_stats.zocMissHasZoc.fetch_add(slot->stats.missesHasZoc, std::memory_order_relaxed);
+            if (slot->stats.mismatches)   g_stats.zocMismatches.fetch_add(slot->stats.mismatches, std::memory_order_relaxed);
+            g_zocPool.Release(slot);
+        }
+    }
+};
+
+// Returns true iff plot is proven to have NO enemy ZOC (so IsSlowedByZOC == 0 for all fromPlot/stackFull).
+inline bool CheckZocFastNoZoc(ZocSearchCache* zc, const void* toPlot, const ZocMetaKey& meta) noexcept {
+    const int32_t x = static_cast<int32_t>(*reinterpret_cast<const int16_t*>(static_cast<const uint8_t*>(toPlot) + 0x28));
+    const int32_t y = static_cast<int32_t>(*reinterpret_cast<const int16_t*>(static_cast<const uint8_t*>(toPlot) + 0x2a));
+    const int32_t idx = zc->PlotIndex(x, y);
+    if (__builtin_expect(idx < 0, 0)) return false;
+
+    zc->EnsureMeta(meta);
+    const ZocState st = zc->LookupIndex(idx);
+    if (st == ZocState::NoZoc) {
+        ++zc->stats.noZocHits;
+        return true;
+    }
+    if (st == ZocState::HasZoc) {
+        ++zc->stats.hasZocHits;
+        return false;
+    }
+
+    const int32_t coord3[3] = { x, y, meta.layer };
+    const uint8_t anyZoc = g_fnIsInEnemyZOC(
+        g_fnGetMoveRules(), meta.playerId, meta.domain, meta.param4, coord3, nullptr, 1);
+    if (anyZoc == 0) {
+        ++zc->stats.missesNoZoc;
+        zc->StoreIndex(idx, ZocState::NoZoc);
+        return true;
+    }
+    ++zc->stats.missesHasZoc;
+    zc->StoreIndex(idx, ZocState::HasZoc);
+    return false;
+}
+
+static uint8_t __fastcall Detour_IsSlowedByZOC0(void* formation, void* arg2, const void* toPlot,
+                                                void* fromPlot, const void* moveInfo) {
+    if (__builtin_expect(!moveInfo || *(static_cast<const uint8_t*>(moveInfo) + 0x1f0) != 0, 0)) {
+        return 0;
+    }
+    ZocSearchCache* zc = CurrentZocCache();
+    if (__builtin_expect(!zc || !toPlot, 1)) {
+        return g_origIsSlowed0(formation, arg2, toPlot, fromPlot, moveInfo);
+    }
+
+    const auto* mi = static_cast<const uint8_t*>(moveInfo);
+    const ZocMetaKey meta{
+        *reinterpret_cast<const int32_t*>(mi + 0x198),
+        *reinterpret_cast<const int32_t*>(mi + 0x1a0),
+        *reinterpret_cast<const int32_t*>(mi + 0x1e8),
+        *reinterpret_cast<const int32_t*>(mi + 0x1a4)
+    };
+    if (CheckZocFastNoZoc(zc, toPlot, meta)) {
+        if (__builtin_expect(ConsumeVerifyBudget(), 0)) {
+            const uint8_t actual = g_origIsSlowed0(formation, arg2, toPlot, fromPlot, moveInfo);
+            if (actual != 0) {
+                ++zc->stats.mismatches;
+                return actual;
+            }
+        }
+        return 0;
+    }
+    return g_origIsSlowed0(formation, arg2, toPlot, fromPlot, moveInfo);
+}
+
+static uint8_t __fastcall Detour_IsSlowedByZOC1(void* unit, void* arg2, const void* toPlot,
+                                                void* fromPlot) {
+    if (__builtin_expect(!unit || *(static_cast<const uint8_t*>(unit) + 0x1c8) != 0, 0)) {
+        return 0;
+    }
+    ZocSearchCache* zc = CurrentZocCache();
+    if (__builtin_expect(!zc || !toPlot, 1)) {
+        return g_origIsSlowed1(unit, arg2, toPlot, fromPlot);
+    }
+
+    if (zc->lastUnitPtr != unit) {
+        zc->lastUnitPtr = unit;
+        zc->lastUnitParam4 = g_fnGetUnitParam4(unit);
+        zc->lastUnitLayer  = g_fnGetUnitLayer(unit);
+    }
+    const auto* ub = static_cast<const uint8_t*>(unit);
+    const ZocMetaKey meta{
+        *reinterpret_cast<const int32_t*>(ub + 0xd8),
+        *reinterpret_cast<const int32_t*>(ub + 0x108),
+        zc->lastUnitParam4,
+        zc->lastUnitLayer
+    };
+    if (CheckZocFastNoZoc(zc, toPlot, meta)) {
+        if (__builtin_expect(ConsumeVerifyBudget(), 0)) {
+            const uint8_t actual = g_origIsSlowed1(unit, arg2, toPlot, fromPlot);
+            if (actual != 0) {
+                ++zc->stats.mismatches;
+                return actual;
+            }
+        }
+        return 0;
+    }
+    return g_origIsSlowed1(unit, arg2, toPlot, fromPlot);
+}
+
+static void __fastcall Detour_CrossingPortal(void* moveRules, void* stepInfo) {
+    if (__builtin_expect(!stepInfo, 0)) return;
+    const auto* si = static_cast<const uint8_t*>(stepInfo);
+    const auto* plotA = *reinterpret_cast<const uint8_t* const*>(si + 0x08);
+    const auto* plotB = *reinterpret_cast<const uint8_t* const*>(si + 0x10);
+    if (__builtin_expect(!plotA || !plotB, 0)) return;
+    const int32_t ax = static_cast<int32_t>(*reinterpret_cast<const int16_t*>(plotA + 0x28));
+    const int32_t ay = static_cast<int32_t>(*reinterpret_cast<const int16_t*>(plotA + 0x2a));
+    const int32_t bx = static_cast<int32_t>(*reinterpret_cast<const int16_t*>(plotB + 0x28));
+    const int32_t by = static_cast<int32_t>(*reinterpret_cast<const int16_t*>(plotB + 0x2a));
+    if (__builtin_expect(AreNonWrappedHexAdjacent(ax, ay, bx, by), 1)) {
+        return;
+    }
+    g_origCrossingPortal(moveRules, stepInfo);
+}
 
 inline void CallPostSearch(PFInstance* pf) {
     if (pf->postSearch.IsSet()) {
@@ -136,7 +334,9 @@ static void __fastcall Detour_AddToOpen(PFInstance* self, PFNode* node) {
     }
     self->openHead = st->openSet.HeadNode();
     self->openTail = st->openSet.TailNode();
+#if CIV6PERF_DEV_BUILD
     g_stats.openAdds.fetch_add(1, std::memory_order_relaxed);
+#endif
 
     // Invoke m_pOpenCloseFunc AFTER openSet is consistent (it may re-enter AddToOpen
     // for secondary turn-boundary nodes, e.g. 0x1801a9e70).
@@ -160,7 +360,9 @@ static PFNode* __fastcall Detour_PopBestOpen(PFInstance* self) {
     }
     self->openHead = st->openSet.HeadNode();
     self->openTail = st->openSet.TailNode();
+#if CIV6PERF_DEV_BUILD
     g_stats.openPops.fetch_add(1, std::memory_order_relaxed);
+#endif
 
     // Exact vanilla PopBestOpen sequence (0x05849b..0x05852f):
     CallOpenClose(self, nullptr, best, 2);
@@ -191,7 +393,9 @@ static void __fastcall Detour_UpdateOpen(PFInstance* self, PFNode* node) {
     st->openSet.Update(node);
     self->openHead = st->openSet.HeadNode();
     self->openTail = st->openSet.TailNode();
+#if CIV6PERF_DEV_BUILD
     g_stats.openUpdates.fetch_add(1, std::memory_order_relaxed);
+#endif
 }
 
 static void __fastcall Detour_CreateChildren(PFInstance* self, PFNode* parent) {
@@ -298,6 +502,8 @@ static bool __fastcall Detour_GeneratePath(PFInstance* self, int32_t startX, int
         CallPostSearch(self);
         return false;
     }
+
+    ZocScopeGuard zocGuard(self->width, self->height);
 
     if (reuse) {
         g_stats.reusedSearches.fetch_add(1, std::memory_order_relaxed);
@@ -435,10 +641,16 @@ public:
         if (!w.empty()) { log.ModuleSay(kMod, "config warning: %s", w.c_str()); w.clear(); }
         g_cfgFastOpenSet = cfg.GetBool(kMod, "FastOpenSet", true, &w);
         if (!w.empty()) { log.ModuleSay(kMod, "config warning: %s", w.c_str()); w.clear(); }
+        g_cfgZocCache = cfg.GetBool(kMod, "ZocCache", true, &w);
+        if (!w.empty()) { log.ModuleSay(kMod, "config warning: %s", w.c_str()); w.clear(); }
+        g_cfgVerify = cfg.GetInt(kMod, "Verify", 0, &w);
+        if (!w.empty()) { log.ModuleSay(kMod, "config warning: %s", w.c_str()); w.clear(); }
+        if (g_cfgVerify < 0) g_cfgVerify = 0;
+        g_verifyRemaining.store(g_cfgVerify, std::memory_order_relaxed);
     }
 
     bool IsEnabled() const override {
-        return g_cfgEnable && (g_cfgFastReset || g_cfgFastOpenSet);
+        return g_cfgEnable && (g_cfgFastReset || g_cfgFastOpenSet || g_cfgZocCache);
     }
 
     bool VerifyTargets(const ModuleContext& ctx, std::string& failReason) override {
@@ -456,6 +668,15 @@ public:
         ok &= VerifyPrologue(ctx.image, kP_PF_FreeNodes, &f);
         ok &= VerifyPrologue(ctx.image, kP_PF_Step, &f);
         ok &= VerifyPrologue(ctx.image, kP_PF_LinkChild, &f);
+        if (g_cfgZocCache) {
+            ok &= VerifyPrologue(ctx.image, kP_ZOC_IsSlowed0, &f);
+            ok &= VerifyPrologue(ctx.image, kP_ZOC_IsSlowed1, &f);
+            ok &= VerifyPrologue(ctx.image, kP_ZOC_IsInEnemyZOC, &f);
+            ok &= VerifyPrologue(ctx.image, kP_ZOC_GetMoveRules, &f);
+            ok &= VerifyPrologue(ctx.image, kP_ZOC_GetUnitDomain, &f);
+            ok &= VerifyPrologue(ctx.image, kP_ZOC_GetUnitLayer, &f);
+            ok &= VerifyPrologue(ctx.image, kP_PF_CrossingPortal, &f);
+        }
         ok &= VerifySite(ctx.image, "PF_ResetSweep", &f);
         ok &= VerifySite(ctx.image, "PF_HexTables", &f);
         ok &= VerifySite(ctx.image, "PF_HexDxData", &f);
@@ -523,22 +744,72 @@ public:
             }
         }
 
-        char buf[128];
-        snprintf(buf, sizeof buf, "FastReset=%s FastOpenSet=%s",
+        bool okZoc = false;
+        if (g_cfgZocCache) {
+            g_zocPool.ResetAll();
+            g_activeZocSearches.store(0, std::memory_order_relaxed);
+            g_fnIsInEnemyZOC  = reinterpret_cast<FnIsInEnemyZOC>(ctx.image.MutPtr(kPrologues[kP_ZOC_IsInEnemyZOC].rva));
+            g_fnGetMoveRules  = reinterpret_cast<FnGetMoveRules>(ctx.image.MutPtr(kPrologues[kP_ZOC_GetMoveRules].rva));
+            g_fnGetUnitParam4 = reinterpret_cast<FnGetUnitInt>(ctx.image.MutPtr(kPrologues[kP_ZOC_GetUnitDomain].rva));
+            g_fnGetUnitLayer  = reinterpret_cast<FnGetUnitInt>(ctx.image.MutPtr(kPrologues[kP_ZOC_GetUnitLayer].rva));
+
+            g_zocTlsIndex = TlsAlloc();
+            g_fastTebTls = false;
+#if defined(__x86_64__)
+            if (g_zocTlsIndex != TLS_OUT_OF_INDEXES && g_zocTlsIndex < 64u) {
+                void* const sentinel = reinterpret_cast<void*>(static_cast<uintptr_t>(0x5A0C123456789ABCu));
+                TlsSetValue(g_zocTlsIndex, sentinel);
+                void* readBack = nullptr;
+                const size_t off = 0x1480u + static_cast<size_t>(g_zocTlsIndex) * 8u;
+                __asm__ volatile("movq %%gs:(%1), %0" : "=r"(readBack) : "r"(off));
+                TlsSetValue(g_zocTlsIndex, nullptr);
+                g_fastTebTls = (readBack == sentinel);
+            }
+#endif
+            if (g_zocTlsIndex != TLS_OUT_OF_INDEXES) {
+                bool z0 = ctx.mux->InstallExclusive(
+                    ctx.image.MutPtr(kPrologues[kP_ZOC_IsSlowed0].rva),
+                    reinterpret_cast<void*>(&Detour_IsSlowedByZOC0),
+                    reinterpret_cast<void**>(&g_origIsSlowed0), kMod, &reason);
+                bool z1 = ctx.mux->InstallExclusive(
+                    ctx.image.MutPtr(kPrologues[kP_ZOC_IsSlowed1].rva),
+                    reinterpret_cast<void*>(&Detour_IsSlowedByZOC1),
+                    reinterpret_cast<void**>(&g_origIsSlowed1), kMod, &reason);
+                ctx.mux->InstallExclusive(
+                    ctx.image.MutPtr(kPrologues[kP_PF_CrossingPortal].rva),
+                    reinterpret_cast<void*>(&Detour_CrossingPortal),
+                    reinterpret_cast<void**>(&g_origCrossingPortal), kMod, &reason);
+                okZoc = z0 && z1;
+            }
+            if (!okZoc) g_cfgZocCache = false;
+        }
+
+        char buf[160];
+        snprintf(buf, sizeof buf, "FastReset=%s FastOpenSet=%s ZocCache=%s (Verify=%d)",
                  g_cfgFastReset ? "on" : "off",
-                 g_cfgFastOpenSet ? "on" : "off");
+                 g_cfgFastOpenSet ? "on" : "off",
+                 okZoc ? "on" : "off",
+                 g_cfgVerify);
         detail = buf;
         return ModuleStatus::Active;
     }
 
     void Shutdown(ModuleContext& /*ctx*/) override {
+        g_cfgZocCache = false;
+        if (g_zocTlsIndex != TLS_OUT_OF_INDEXES) {
+            TlsFree(g_zocTlsIndex);
+            g_zocTlsIndex = TLS_OUT_OF_INDEXES;
+        }
+        g_fastTebTls = false;
+
         if (!g_log) return;
         const uint64_t s = g_stats.searches.load(std::memory_order_relaxed);
         if (s == 0) return;
         g_log->ModuleSay(
             kMod,
             "summary: searches=%llu (reused=%llu) fastResets=%llu fullSweeps=%llu "
-            "dirtyCleared=%llu tilesSkipped=%llu | openAdd=%llu pop=%llu upd=%llu",
+            "dirtyCleared=%llu tilesSkipped=%llu | openAdd=%llu pop=%llu upd=%llu | "
+            "zoc(noHit=%llu hasHit=%llu missNo=%llu missHas=%llu mm=%llu)",
             static_cast<unsigned long long>(s),
             static_cast<unsigned long long>(g_stats.reusedSearches.load(std::memory_order_relaxed)),
             static_cast<unsigned long long>(g_stats.fastResets.load(std::memory_order_relaxed)),
@@ -547,7 +818,12 @@ public:
             static_cast<unsigned long long>(g_stats.tilesSkippedByDirty.load(std::memory_order_relaxed)),
             static_cast<unsigned long long>(g_stats.openAdds.load(std::memory_order_relaxed)),
             static_cast<unsigned long long>(g_stats.openPops.load(std::memory_order_relaxed)),
-            static_cast<unsigned long long>(g_stats.openUpdates.load(std::memory_order_relaxed)));
+            static_cast<unsigned long long>(g_stats.openUpdates.load(std::memory_order_relaxed)),
+            static_cast<unsigned long long>(g_stats.zocNoZocHits.load(std::memory_order_relaxed)),
+            static_cast<unsigned long long>(g_stats.zocHasZocHits.load(std::memory_order_relaxed)),
+            static_cast<unsigned long long>(g_stats.zocMissNoZoc.load(std::memory_order_relaxed)),
+            static_cast<unsigned long long>(g_stats.zocMissHasZoc.load(std::memory_order_relaxed)),
+            static_cast<unsigned long long>(g_stats.zocMismatches.load(std::memory_order_relaxed)));
     }
 };
 

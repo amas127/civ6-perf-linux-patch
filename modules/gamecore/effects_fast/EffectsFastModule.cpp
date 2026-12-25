@@ -132,10 +132,12 @@ static int32_t __fastcall Detour_TestAll(void* self) {
         [&]() { return g_origTestAll(self); },
         &local);
 
+#if CIV6PERF_DEV_BUILD
     g_stats.testAllCalls.fetch_add(1, std::memory_order_relaxed);
     g_stats.inlineReads.fetch_add(local.inlineReads, std::memory_order_relaxed);
     g_stats.virtualReads.fetch_add(local.virtualReads, std::memory_order_relaxed);
     if (local.pruneFallbacks) g_stats.pruneFallbacks.fetch_add(local.pruneFallbacks, std::memory_order_relaxed);
+#endif
     return res;
 }
 
@@ -175,10 +177,12 @@ static int32_t __fastcall Detour_TestAny(void* self) {
         [&]() { return g_origTestAny(self); },
         &local);
 
+#if CIV6PERF_DEV_BUILD
     g_stats.testAnyCalls.fetch_add(1, std::memory_order_relaxed);
     g_stats.inlineReads.fetch_add(local.inlineReads, std::memory_order_relaxed);
     g_stats.virtualReads.fetch_add(local.virtualReads, std::memory_order_relaxed);
     if (local.pruneFallbacks) g_stats.pruneFallbacks.fetch_add(local.pruneFallbacks, std::memory_order_relaxed);
+#endif
     return res;
 }
 

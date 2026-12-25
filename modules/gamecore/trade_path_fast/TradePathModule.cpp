@@ -88,11 +88,20 @@ static FnTradePFComputeMoves g_origComputeMoves = nullptr;
 static FnTradePFGetTunnel    g_origGetTunnel = nullptr;
 
 // Trivially destructible global pool & counters (zero atexit destructors).
-static TradePfCachePool<24> g_pool{};
+static constexpr size_t kFlatPoolSlots = 16;
+static TradePfCachePool<32> g_pool{};
+static TradePfFlatTables    g_flatTables[kFlatPoolSlots]{};
+static std::atomic<uint32_t> g_nextFlatSlot{0};
 static TradePathStats g_stats{};
+
+inline TradePfFlatTables* FlatForSlot(const TradePfCache* slot) noexcept {
+    if (!slot || slot->flatIndex >= kFlatPoolSlots) return nullptr;
+    return &g_flatTables[slot->flatIndex];
+}
 
 inline bool ConsumeVerifyBudget() noexcept {
     int64_t rem = g_verifyRemaining.load(std::memory_order_relaxed);
+    if (__builtin_expect(rem <= 0, 1)) return false;
     while (rem > 0) {
         if (g_verifyRemaining.compare_exchange_weak(rem, rem - 1, std::memory_order_relaxed)) {
             return true;
@@ -106,6 +115,15 @@ inline int16_t RdI16(const void* p, size_t off) noexcept {
 }
 inline int32_t RdI32(const void* p, size_t off) noexcept {
     return *reinterpret_cast<const int32_t*>(static_cast<const uint8_t*>(p) + off);
+}
+
+inline bool ReadMapDims(const void* tradeMgr, int32_t& outW, int32_t& outCount) noexcept {
+    if (!tradeMgr) return false;
+    const void* map = *reinterpret_cast<void* const*>(tradeMgr);
+    if (!map) return false;
+    outW = RdI32(map, kOffMapWidth);
+    outCount = RdI32(map, kOffMapPlotCount);
+    return outW > 0 && outCount > 0;
 }
 inline uint8_t RdU8(const void* p, size_t off) noexcept {
     return *(static_cast<const uint8_t*>(p) + off);
@@ -183,10 +201,20 @@ static void __fastcall Detour_TradePFInitSearch(void* tradeMgr, void* userData, 
         g_stats.poolFull.fetch_add(1, std::memory_order_relaxed);
         return;
     }
+    if (slot->flatIndex == 0xFFFFFFFFu) {
+        const uint32_t fi = g_nextFlatSlot.fetch_add(1, std::memory_order_relaxed);
+        slot->flatIndex = (fi < kFlatPoolSlots) ? fi : kFlatPoolSlots;
+    }
 
     const bool inBatch = g_batchDepth.load(std::memory_order_acquire) > 0;
     const uint32_t bGen = inBatch ? g_batchGen.load(std::memory_order_acquire) : 0;
+    const uint32_t prevGen = slot->slotGen;
     slot->BeginSearch(bGen, inBatch);
+    if (inBatch && slot->slotGen != prevGen) {
+        if (TradePfFlatTables* ft = FlatForSlot(slot)) {
+            ft->BeginBatch();
+        }
+    }
     if (inBatch) {
         g_stats.searchesBatch.fetch_add(1, std::memory_order_relaxed);
     } else {
@@ -195,7 +223,10 @@ static void __fastcall Detour_TradePFInitSearch(void* tradeMgr, void* userData, 
 }
 
 static int32_t __fastcall Detour_TradePFGetTunnel(void* tradeMgr, const void* node, void* pf) {
-    if (!g_active.load(std::memory_order_acquire) || !node || !pf) {
+    if (__builtin_expect(g_batchDepth.load(std::memory_order_relaxed) == 0, 1)) {
+        return g_origGetTunnel(tradeMgr, node, pf);
+    }
+    if (__builtin_expect(!g_active.load(std::memory_order_relaxed) || !node || !pf, 0)) {
         return g_origGetTunnel(tradeMgr, node, pf);
     }
     TradePfCache* slot = g_pool.Find(reinterpret_cast<uintptr_t>(pf));
@@ -203,37 +234,61 @@ static int32_t __fastcall Detour_TradePFGetTunnel(void* tradeMgr, const void* no
         return g_origGetTunnel(tradeMgr, node, pf);
     }
 
-    const TunnelKey key{RdI16(node, kOffNodeX), RdI16(node, kOffNodeY)};
+    const int16_t nx = RdI16(node, kOffNodeX);
+    const int16_t ny = RdI16(node, kOffNodeY);
+    TradePfFlatTables* ft = FlatForSlot(slot);
+    int32_t mapW = 0, plotCount = 0;
+    if (__builtin_expect(ft && ft->flatGen != 0 && ReadMapDims(tradeMgr, mapW, plotCount) &&
+                         nx >= 0 && ny >= 0 && nx < mapW, 1)) {
+        const uint32_t pIdx = static_cast<uint32_t>(static_cast<int32_t>(ny) * mapW + nx);
+        if (__builtin_expect(pIdx < static_cast<uint32_t>(plotCount) && pIdx < kMaxFlatPlots, 1)) {
+            FlatTunnelEntry& e = ft->tunnel[pIdx];
+            if (e.gen == ft->flatGen) {
+                ++slot->cntTunnel.hits;
+                if (ConsumeVerifyBudget()) {
+                    slot->inVerify = true;
+                    const int32_t actual = g_origGetTunnel(tradeMgr, node, pf);
+                    slot->inVerify = false;
+                    if (actual != e.val) {
+                        ++slot->cntTunnel.mismatches;
+                        return actual;
+                    }
+                }
+                return e.val;
+            }
+            ++slot->cntTunnel.misses;
+            const int32_t res = g_origGetTunnel(tradeMgr, node, pf);
+            e.val = res;
+            e.gen = ft->flatGen;
+            return res;
+        }
+    }
+
+    const TunnelKey key{nx, ny};
     const uint64_t h = key.Hash();
     int32_t cached = 0;
     if (slot->tunnelCount.Find(slot->slotGen, key, h, &cached)) {
-        g_stats.tunnelCount.hits.fetch_add(1, std::memory_order_relaxed);
+        ++slot->cntTunnel.hits;
         if (ConsumeVerifyBudget()) {
             slot->inVerify = true;
             const int32_t actual = g_origGetTunnel(tradeMgr, node, pf);
             slot->inVerify = false;
             if (actual != cached) {
-                g_stats.tunnelCount.mismatches.fetch_add(1, std::memory_order_relaxed);
+                ++slot->cntTunnel.mismatches;
                 return actual;
             }
         }
         return cached;
     }
 
-    g_stats.tunnelCount.misses.fetch_add(1, std::memory_order_relaxed);
+    ++slot->cntTunnel.misses;
     const int32_t res = g_origGetTunnel(tradeMgr, node, pf);
     slot->tunnelCount.Insert(slot->slotGen, key, h, res);
     return res;
 }
 
-static void __fastcall Detour_TradePFComputeMoves(void* tradeMgr, void* parentNode,
-                                                  void* childNode, void* userData, void* pf) {
-    if (!g_active.load(std::memory_order_acquire) || !pf) {
-        g_origComputeMoves(tradeMgr, parentNode, childNode, userData, pf);
-        return;
-    }
-
-    TradePfCache* slot = g_pool.Find(reinterpret_cast<uintptr_t>(pf));
+static void ComputeMovesWithSlot(TradePfCache* slot, void* tradeMgr, void* parentNode,
+                                 void* childNode, void* userData, void* pf) {
     if (slot && !slot->inVerify) {
         slot->sawComputeMoves = true;
     }
@@ -254,20 +309,69 @@ static void __fastcall Detour_TradePFComputeMoves(void* tradeMgr, void* parentNo
     const int16_t cx = RdI16(childNode, kOffNodeX);
     const int16_t cy = RdI16(childNode, kOffNodeY);
     if (parentMoves < 0 || px <= -9999 || py <= -9999 || cx <= -9999 || cy <= -9999) {
-        g_stats.movesLeft.bypass.fetch_add(1, std::memory_order_relaxed);
+        ++slot->cntMovesLeft.bypass;
         g_origComputeMoves(tradeMgr, parentNode, childNode, userData, pf);
         return;
     }
 
+    const int32_t playerId = RdI32(pf, kOffPfPlayerId);
+    const uint8_t canOcean = RdU8(pf, kOffPfCanOcean) != 0 ? 1u : 0u;
     const bool hasAttr = PlotHasCityAttributes(tradeMgr, px, py);
+
+    // Direct-indexed O(1) flat array fast path (~98% of edges inside CacheRoutesForCity!)
+    TradePfFlatTables* ft = FlatForSlot(slot);
+    if (__builtin_expect(!hasAttr && ft && ft->flatGen != 0, 1)) {
+        const uint64_t meta = static_cast<uint64_t>(static_cast<uint32_t>(playerId)) |
+                              (static_cast<uint64_t>(canOcean) << 32) | (1ULL << 63);
+        if (ft->movesMeta == 0) ft->movesMeta = meta;
+        int32_t mapW = 0, plotCount = 0;
+        if (__builtin_expect(ft->movesMeta == meta && ReadMapDims(tradeMgr, mapW, plotCount), 1)) {
+            const int32_t eIdx = FastEdgeIndex(px, py, cx, cy, mapW, plotCount);
+            if (__builtin_expect(eIdx >= 0, 1)) {
+                FlatMovesEntry& e = ft->moves[eIdx];
+                if ((e.genAndKind >> 3) == ft->flatGen) {
+                    const MovesEdgeVal mv{e.resetMovesOut, static_cast<MovesKind>(e.genAndKind & 7u)};
+                    int32_t fastMoves = 0;
+                    uint8_t fastReset = 0;
+                    if (EvalMovesEdge(mv, parentMoves, &fastMoves, &fastReset)) {
+                        ++slot->cntMovesLeft.hits;
+                        if (ConsumeVerifyBudget()) {
+                            slot->inVerify = true;
+                            g_origComputeMoves(tradeMgr, parentNode, childNode, userData, pf);
+                            slot->inVerify = false;
+                            const int32_t actualMoves = RdI32(pf, kOffPfMovesOut);
+                            const uint8_t actualReset = RdU8(pf, kOffPfDidReset);
+                            if (actualMoves != fastMoves || (actualReset != 0) != (fastReset != 0)) {
+                                ++slot->cntMovesLeft.mismatches;
+                                return;
+                            }
+                        }
+                        WrPtr(pf, kOffPfLastParent, parentNode);
+                        WrPtr(pf, kOffPfLastChild, childNode);
+                        WrI32(pf, kOffPfMovesOut, fastMoves);
+                        WrU8(pf, kOffPfDidReset, fastReset);
+                        return;
+                    }
+                }
+                ++slot->cntMovesLeft.misses;
+                g_origComputeMoves(tradeMgr, parentNode, childNode, userData, pf);
+                const MovesEdgeVal nv = ClassifyMovesResult(
+                    parentMoves, RdI32(pf, kOffPfMovesOut), RdU8(pf, kOffPfDidReset));
+                e.resetMovesOut = nv.resetMovesOut;
+                e.genAndKind = (ft->flatGen << 3) | static_cast<uint32_t>(nv.kind);
+                return;
+            }
+        }
+    }
+
     const MovesEdgeKey key{
-        RdI32(pf, kOffPfPlayerId),
+        playerId,
         px, py, cx, cy,
         hasAttr ? static_cast<int16_t>(RdI32(pf, kOffPfStartX)) : static_cast<int16_t>(-1),
         hasAttr ? static_cast<int16_t>(RdI32(pf, kOffPfStartY)) : static_cast<int16_t>(-1),
         hasAttr ? static_cast<int16_t>(RdI32(pf, kOffPfDestX))  : static_cast<int16_t>(-1),
         hasAttr ? static_cast<int16_t>(RdI32(pf, kOffPfDestY))  : static_cast<int16_t>(-1),
-        static_cast<uint8_t>(RdU8(pf, kOffPfCanOcean) != 0 ? 1u : 0u)
+        canOcean
     };
     const uint64_t h = key.Hash();
 
@@ -276,7 +380,7 @@ static void __fastcall Detour_TradePFComputeMoves(void* tradeMgr, void* parentNo
     uint8_t fastReset = 0;
     if (slot->movesLeft.Find(slot->slotGen, key, h, &cached) &&
         EvalMovesEdge(cached, parentMoves, &fastMoves, &fastReset)) {
-        g_stats.movesLeft.hits.fetch_add(1, std::memory_order_relaxed);
+        ++slot->cntMovesLeft.hits;
         if (ConsumeVerifyBudget()) {
             slot->inVerify = true;
             g_origComputeMoves(tradeMgr, parentNode, childNode, userData, pf);
@@ -284,7 +388,7 @@ static void __fastcall Detour_TradePFComputeMoves(void* tradeMgr, void* parentNo
             const int32_t actualMoves = RdI32(pf, kOffPfMovesOut);
             const uint8_t actualReset = RdU8(pf, kOffPfDidReset);
             if (actualMoves != fastMoves || (actualReset != 0) != (fastReset != 0)) {
-                g_stats.movesLeft.mismatches.fetch_add(1, std::memory_order_relaxed);
+                ++slot->cntMovesLeft.mismatches;
                 return;
             }
         }
@@ -295,7 +399,7 @@ static void __fastcall Detour_TradePFComputeMoves(void* tradeMgr, void* parentNo
         return;
     }
 
-    g_stats.movesLeft.misses.fetch_add(1, std::memory_order_relaxed);
+    ++slot->cntMovesLeft.misses;
     g_origComputeMoves(tradeMgr, parentNode, childNode, userData, pf);
 
     const int32_t outMoves = RdI32(pf, kOffPfMovesOut);
@@ -304,10 +408,27 @@ static void __fastcall Detour_TradePFComputeMoves(void* tradeMgr, void* parentNo
                            ClassifyMovesResult(parentMoves, outMoves, didReset));
 }
 
+static void __fastcall Detour_TradePFComputeMoves(void* tradeMgr, void* parentNode,
+                                                  void* childNode, void* userData, void* pf) {
+    if (__builtin_expect(g_batchDepth.load(std::memory_order_relaxed) == 0, 1)) {
+        g_origComputeMoves(tradeMgr, parentNode, childNode, userData, pf);
+        return;
+    }
+    if (__builtin_expect(!g_active.load(std::memory_order_relaxed) || !pf, 0)) {
+        g_origComputeMoves(tradeMgr, parentNode, childNode, userData, pf);
+        return;
+    }
+    ComputeMovesWithSlot(g_pool.Find(reinterpret_cast<uintptr_t>(pf)),
+                         tradeMgr, parentNode, childNode, userData, pf);
+}
+
 static int32_t __fastcall Detour_TradePFCanEnter(void* tradeMgr, void* parentNode,
                                                  void* childNode, int32_t arg4,
                                                  void* userData, void* pf) {
-    if (!g_active.load(std::memory_order_acquire) || !parentNode || !childNode || !pf) {
+    if (__builtin_expect(g_batchDepth.load(std::memory_order_relaxed) == 0, 1)) {
+        return g_origCanEnter(tradeMgr, parentNode, childNode, arg4, userData, pf);
+    }
+    if (__builtin_expect(!g_active.load(std::memory_order_relaxed) || !parentNode || !childNode || !pf, 0)) {
         return g_origCanEnter(tradeMgr, parentNode, childNode, arg4, userData, pf);
     }
 
@@ -322,19 +443,93 @@ static int32_t __fastcall Detour_TradePFCanEnter(void* tradeMgr, void* parentNod
     const int16_t cy = RdI16(childNode, kOffNodeY);
     const int32_t destX = RdI32(pf, kOffPfDestX);
     const int32_t destY = RdI32(pf, kOffPfDestY);
-    // Exact match to 0x393258..0x393272: bit 0x01 of child[0x52] is skipped when cx==destX || cy==destY.
     const uint8_t destMatch = (cx == destX || cy == destY) ? 1u : 0u;
-    const uint8_t flags = static_cast<uint8_t>(
-        destMatch |
+    const uint8_t baseFlags = static_cast<uint8_t>(
         (RdU8(pf, kOffPfIsMajor) != 0 ? 2u : 0u) |
         (RdU8(pf, kOffPfCanEmbark) != 0 ? 4u : 0u));
+    const int32_t playerId = RdI32(pf, kOffPfPlayerId);
 
-    const CanEnterKey key{RdI32(pf, kOffPfPlayerId), px, py, cx, cy, flags};
+    // Direct-indexed O(1) flat array fast path (~96% of edges inside CacheRoutesForCity!)
+    TradePfFlatTables* ft = FlatForSlot(slot);
+    if (__builtin_expect(destMatch == 0 && ft && ft->flatGen != 0, 1)) {
+        const uint64_t meta = static_cast<uint64_t>(static_cast<uint32_t>(playerId)) |
+                              (static_cast<uint64_t>(baseFlags) << 32) | (1ULL << 63);
+        if (ft->canEnterMeta == 0) ft->canEnterMeta = meta;
+        int32_t mapW = 0, plotCount = 0;
+        if (__builtin_expect(ft->canEnterMeta == meta && ReadMapDims(tradeMgr, mapW, plotCount), 1)) {
+            const int32_t eIdx = FastEdgeIndex(px, py, cx, cy, mapW, plotCount);
+            if (__builtin_expect(eIdx >= 0, 1)) {
+                FlatCanEnterEntry& e = ft->canEnter[eIdx];
+                if (e.gen == ft->flatGen) {
+                    ++slot->cntCanEnter.hits;
+                    const CanEnterVal cached = e.val;
+                    const uint8_t orig50 = RdU8(childNode, kOffNodeFlag50);
+                    const uint8_t orig51 = RdU8(childNode, kOffNodeFlag51);
+                    const uint8_t orig52 = RdU8(childNode, kOffNodeFlag52);
+                    const uint8_t new50 = static_cast<uint8_t>((orig50 & ~kMaskChild50) | cached.b50);
+                    const uint8_t new51 = static_cast<uint8_t>((orig51 & ~kMaskChild51) | cached.b51);
+                    const uint8_t new52 = static_cast<uint8_t>((orig52 & ~kMaskChild52) | cached.b52);
+                    WrU8(childNode, kOffNodeFlag50, new50);
+                    WrU8(childNode, kOffNodeFlag51, new51);
+                    WrU8(childNode, kOffNodeFlag52, new52);
+                    int32_t fastRet = 0;
+                    if (cached.staticPassable != 0) {
+                        ComputeMovesWithSlot(slot, tradeMgr, parentNode, childNode, userData, pf);
+                        fastRet = (RdI32(pf, kOffPfMovesOut) >= 0) ? 1 : 0;
+                    }
+                    if (ConsumeVerifyBudget()) {
+                        void* savedLastP = RdPtr(pf, kOffPfLastParent);
+                        void* savedLastC = RdPtr(pf, kOffPfLastChild);
+                        int32_t savedMoves = RdI32(pf, kOffPfMovesOut);
+                        uint8_t savedReset = RdU8(pf, kOffPfDidReset);
+                        WrU8(childNode, kOffNodeFlag50, orig50);
+                        WrU8(childNode, kOffNodeFlag51, orig51);
+                        WrU8(childNode, kOffNodeFlag52, orig52);
+                        WrPtr(pf, kOffPfLastParent, nullptr);
+                        WrPtr(pf, kOffPfLastChild, nullptr);
+                        slot->inVerify = true;
+                        const int32_t actualRet = g_origCanEnter(tradeMgr, parentNode, childNode,
+                                                                 arg4, userData, pf);
+                        slot->inVerify = false;
+                        const bool flagDiff =
+                            ((RdU8(childNode, kOffNodeFlag50) & kMaskChild50) != (new50 & kMaskChild50)) ||
+                            ((RdU8(childNode, kOffNodeFlag51) & kMaskChild51) != (new51 & kMaskChild51)) ||
+                            ((RdU8(childNode, kOffNodeFlag52) & kMaskChild52) != (new52 & kMaskChild52));
+                        if (actualRet != fastRet || flagDiff) {
+                            ++slot->cntCanEnter.mismatches;
+                            return actualRet;
+                        }
+                        if (cached.staticPassable == 0) {
+                            WrPtr(pf, kOffPfLastParent, savedLastP);
+                            WrPtr(pf, kOffPfLastChild, savedLastC);
+                            WrI32(pf, kOffPfMovesOut, savedMoves);
+                            WrU8(pf, kOffPfDidReset, savedReset);
+                        }
+                    }
+                    return fastRet;
+                }
+                ++slot->cntCanEnter.misses;
+                slot->sawComputeMoves = false;
+                const int32_t res = g_origCanEnter(tradeMgr, parentNode, childNode, arg4, userData, pf);
+                e.val = CanEnterVal{
+                    static_cast<uint8_t>(RdU8(childNode, kOffNodeFlag50) & kMaskChild50),
+                    static_cast<uint8_t>(RdU8(childNode, kOffNodeFlag51) & kMaskChild51),
+                    static_cast<uint8_t>(RdU8(childNode, kOffNodeFlag52) & kMaskChild52),
+                    static_cast<uint8_t>(slot->sawComputeMoves ? 1u : 0u)
+                };
+                e.gen = ft->flatGen;
+                return res;
+            }
+        }
+    }
+
+    const uint8_t flags = static_cast<uint8_t>(destMatch | baseFlags);
+    const CanEnterKey key{playerId, px, py, cx, cy, flags};
     const uint64_t h = key.Hash();
 
     CanEnterVal cached{};
     if (slot->canEnter.Find(slot->slotGen, key, h, &cached)) {
-        g_stats.canEnter.hits.fetch_add(1, std::memory_order_relaxed);
+        ++slot->cntCanEnter.hits;
 
         const uint8_t orig50 = RdU8(childNode, kOffNodeFlag50);
         const uint8_t orig51 = RdU8(childNode, kOffNodeFlag51);
@@ -350,7 +545,7 @@ static int32_t __fastcall Detour_TradePFCanEnter(void* tradeMgr, void* parentNod
 
         int32_t fastRet = 0;
         if (cached.staticPassable != 0) {
-            Detour_TradePFComputeMoves(tradeMgr, parentNode, childNode, userData, pf);
+            ComputeMovesWithSlot(slot, tradeMgr, parentNode, childNode, userData, pf);
             fastRet = (RdI32(pf, kOffPfMovesOut) >= 0) ? 1 : 0;
         }
 
@@ -376,7 +571,7 @@ static int32_t __fastcall Detour_TradePFCanEnter(void* tradeMgr, void* parentNod
                 ((RdU8(childNode, kOffNodeFlag51) & kMaskChild51) != (new51 & kMaskChild51)) ||
                 ((RdU8(childNode, kOffNodeFlag52) & kMaskChild52) != (new52 & kMaskChild52));
             if (actualRet != fastRet || flagDiff) {
-                g_stats.canEnter.mismatches.fetch_add(1, std::memory_order_relaxed);
+                ++slot->cntCanEnter.mismatches;
                 return actualRet;
             }
             if (cached.staticPassable == 0) {
@@ -389,7 +584,7 @@ static int32_t __fastcall Detour_TradePFCanEnter(void* tradeMgr, void* parentNod
         return fastRet;
     }
 
-    g_stats.canEnter.misses.fetch_add(1, std::memory_order_relaxed);
+    ++slot->cntCanEnter.misses;
     slot->sawComputeMoves = false;
     const int32_t res = g_origCanEnter(tradeMgr, parentNode, childNode, arg4, userData, pf);
 
@@ -406,7 +601,10 @@ static int32_t __fastcall Detour_TradePFCanEnter(void* tradeMgr, void* parentNod
 static int32_t* __fastcall Detour_TradePFGetCost(void* tradeMgr, int32_t* outCost,
                                                  void* parentNode, void* childNode,
                                                  int32_t flags, void* userData, void* pf) {
-    if (!g_active.load(std::memory_order_acquire) || !outCost || !parentNode || !childNode || !pf) {
+    if (__builtin_expect(g_batchDepth.load(std::memory_order_relaxed) == 0, 1)) {
+        return g_origGetCost(tradeMgr, outCost, parentNode, childNode, flags, userData, pf);
+    }
+    if (__builtin_expect(!g_active.load(std::memory_order_relaxed) || !outCost || !parentNode || !childNode || !pf, 0)) {
         return g_origGetCost(tradeMgr, outCost, parentNode, childNode, flags, userData, pf);
     }
 
@@ -417,29 +615,64 @@ static int32_t* __fastcall Detour_TradePFGetCost(void* tradeMgr, int32_t* outCos
 
     // Ensure pf->0x1b8..0x1cc reflects (parentNode, childNode) exactly as vanilla 0x392dac does.
     if (RdPtr(pf, kOffPfLastParent) != parentNode || RdPtr(pf, kOffPfLastChild) != childNode) {
-        Detour_TradePFComputeMoves(tradeMgr, parentNode, childNode, userData, pf);
+        ComputeMovesWithSlot(slot, tradeMgr, parentNode, childNode, userData, pf);
     }
 
-    const GetCostKey key{
-        RdI16(parentNode, kOffNodeX),
-        RdI16(parentNode, kOffNodeY),
-        RdI16(childNode, kOffNodeX),
-        RdI16(childNode, kOffNodeY),
-        RdI32(pf, kOffPfBestRoute),
-        static_cast<uint8_t>(RdU8(pf, kOffPfDidReset) != 0 ? 1u : 0u)
-    };
+    const int16_t px = RdI16(parentNode, kOffNodeX);
+    const int16_t py = RdI16(parentNode, kOffNodeY);
+    const int16_t cx = RdI16(childNode, kOffNodeX);
+    const int16_t cy = RdI16(childNode, kOffNodeY);
+    const int32_t bestRoute = RdI32(pf, kOffPfBestRoute);
+    const uint8_t didReset = RdU8(pf, kOffPfDidReset) != 0 ? 1u : 0u;
+
+    // Direct-indexed O(1) flat array fast path (~98% of edges inside CacheRoutesForCity!)
+    TradePfFlatTables* ft = FlatForSlot(slot);
+    if (__builtin_expect(didReset == 0 && ft && ft->flatGen != 0, 1)) {
+        const uint64_t meta = static_cast<uint64_t>(static_cast<uint32_t>(bestRoute)) | (1ULL << 63);
+        if (ft->costMeta == 0) ft->costMeta = meta;
+        int32_t mapW = 0, plotCount = 0;
+        if (__builtin_expect(ft->costMeta == meta && ReadMapDims(tradeMgr, mapW, plotCount), 1)) {
+            const int32_t eIdx = FastEdgeIndex(px, py, cx, cy, mapW, plotCount);
+            if (__builtin_expect(eIdx >= 0, 1)) {
+                FlatCostEntry& e = ft->cost[eIdx];
+                if (e.gen == ft->flatGen) {
+                    ++slot->cntGetCost.hits;
+                    if (ConsumeVerifyBudget()) {
+                        int32_t actualCost = 0;
+                        slot->inVerify = true;
+                        g_origGetCost(tradeMgr, &actualCost, parentNode, childNode, flags, userData, pf);
+                        slot->inVerify = false;
+                        if (actualCost != e.cost) {
+                            ++slot->cntGetCost.mismatches;
+                            *outCost = actualCost;
+                            return outCost;
+                        }
+                    }
+                    *outCost = e.cost;
+                    return outCost;
+                }
+                ++slot->cntGetCost.misses;
+                int32_t* ret = g_origGetCost(tradeMgr, outCost, parentNode, childNode, flags, userData, pf);
+                e.cost = *outCost;
+                e.gen = ft->flatGen;
+                return ret;
+            }
+        }
+    }
+
+    const GetCostKey key{px, py, cx, cy, bestRoute, didReset};
     const uint64_t h = key.Hash();
 
     int32_t cached = 0;
     if (slot->getCost.Find(slot->slotGen, key, h, &cached)) {
-        g_stats.getCost.hits.fetch_add(1, std::memory_order_relaxed);
+        ++slot->cntGetCost.hits;
         if (ConsumeVerifyBudget()) {
             int32_t actualCost = 0;
             slot->inVerify = true;
             g_origGetCost(tradeMgr, &actualCost, parentNode, childNode, flags, userData, pf);
             slot->inVerify = false;
             if (actualCost != cached) {
-                g_stats.getCost.mismatches.fetch_add(1, std::memory_order_relaxed);
+                ++slot->cntGetCost.mismatches;
                 *outCost = actualCost;
                 return outCost;
             }
@@ -448,7 +681,7 @@ static int32_t* __fastcall Detour_TradePFGetCost(void* tradeMgr, int32_t* outCos
         return outCost;
     }
 
-    g_stats.getCost.misses.fetch_add(1, std::memory_order_relaxed);
+    ++slot->cntGetCost.misses;
     int32_t* ret = g_origGetCost(tradeMgr, outCost, parentNode, childNode, flags, userData, pf);
     slot->getCost.Insert(slot->slotGen, key, h, *outCost);
     return ret;
@@ -501,6 +734,8 @@ public:
     ModuleStatus Install(ModuleContext& ctx, std::string& detail) override {
         g_log = ctx.log;
         g_pool.ResetAll();
+        g_nextFlatSlot.store(0, std::memory_order_relaxed);
+        for (size_t i = 0; i < 32; ++i) g_pool.slots[i].flatIndex = 0xFFFFFFFFu;
         g_batchDepth.store(0, std::memory_order_relaxed);
         g_batchGen.store(1, std::memory_order_relaxed);
 
@@ -558,6 +793,12 @@ public:
 
     void Shutdown(ModuleContext& /*ctx*/) override {
         g_active.store(false, std::memory_order_release);
+        for (size_t i = 0; i < 32; ++i) {
+            g_stats.tunnelCount.Merge(g_pool.slots[i].cntTunnel);
+            g_stats.canEnter.Merge(g_pool.slots[i].cntCanEnter);
+            g_stats.movesLeft.Merge(g_pool.slots[i].cntMovesLeft);
+            g_stats.getCost.Merge(g_pool.slots[i].cntGetCost);
+        }
         g_pool.ResetAll();
 
         if (!g_log) return;
