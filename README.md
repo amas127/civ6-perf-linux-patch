@@ -16,7 +16,7 @@ Instead of shipping a separate static-CRT DLL per feature or bundling `Civ6DllLo
   - `LoadFast`: active-language `<LocalizedText>` XML filter (skips non-active language rows during `CONFIGURE_CONTENT`, keeping active display language + `en_US` fallback — 91% fewer translation rows & 90.8% smaller XML payload across all 122 DLC translation files)
   - `FtsFast`: deferred SQLite transaction batching for `FullTextSearch::AddData` (eliminates autocommit-per-row FTS5 segment commits during `GameViewState::LoadUI` and in-game Map Search)
   - `StringInternFast`: 64-way sharded open-addressed flat cache for `String::Global::Intern` (eliminates global exclusive spinlock + red-black tree contention across parallel BLP, ArtDef consumer, UI, and `StartupGame` worker threads)
-  - `SaveFast`: 64 KiB write-coalescing + configurable zlib `CompressionLevel=1` (`Z_BEST_SPEED`) on `ZlibOStream` and zero-over-read 64 KiB decompressed read-ahead on `ZlibIStream` (cuts the ~850 ms autosave hitch and accelerates save-load `UNSERIALIZE` while remaining 100% vanilla `.Civ6Save` format compatible)
+  - `SaveFast`: 64 KiB write-coalescing + 64-bit/SSE2 RFC 1950/1951 `FastDeflate` compressor (`CompressionLevel=1`) on `ZlibOStream` and zero-over-read 64 KiB decompressed read-ahead on `ZlibIStream` (cuts the autosave hitch and accelerates save-load `UNSERIALIZE` while remaining 100% vanilla `.Civ6Save` format compatible)
   - `RenderPoolFast`: pre-allocates DX12 transient GPU upload pool chunks (`6 × 2 MiB` triple-buffered) and pre-sizes DX11/DX12 `CommandStream` `UpdateSubresource` staging buffers & invocation arrays (eliminates mid-frame pool reallocation cascades, spinlock GPU upload heap stalls, and synchronous `Renderer.log` writes)
 - **`Civ6PerfLinux_GameCore.dll`** (`Plugins/GameCore/` — `GameCore_XP2` domain):
   - `GreatWorks`: skips unused human `CultureAi_GreatWorks::Execute` search
@@ -24,7 +24,12 @@ Instead of shipping a separate static-CRT DLL per feature or bundling `Civ6DllLo
   - `BuildingYields`: `FastFindUpdateChange` + `CityStates` variant
   - `EffectsFast`: devirtualized `RequirementSets::TestAll/TestAny::Test` (inlines `SimpleRequirement::GetState()` across all 330 subclasses) + `O(M+N)` two-pointer merge with zero-allocation existing-subject reuse in `DynamicModifier::UpdateTrackedSubjects`
   - `PathfinderFast`: `O(dirty)` node-flag reset replacing the `O(W × H)` full-map cache-thrashing sweep in `Pathfinder::Instance::GeneratePath` + `O(log N)` L1-cache-friendly `ChunkedOpenSet` replacing the `O(N)` doubly-linked open list (`AddToOpen`/`PopBestOpen`/`UpdateOpen`) with 100% bit-identical tie-breaking
-  - `Profiler`: opt-in (`Enable=0` by default) lightweight per-turn & session Top-N hotspot profiler across 24 verified `GameCore_XP2` targets (`turn`, `ai`, `aijob`, `effects`, `path`, `lua`)
+  - `CityEvalCache`: lock-free per-job memoization scoped to `AI::CityEvaluationJob::Execute` across 6 proven high-hit pure queries (`CanHaveDistrict`, `GetAdjacencyYield`, `PlayerCanBuildImprovement`, `ScoreItem`, sentinel-hypo `ScoreImprovementYield`, sentinel-hypo `ScoreWonder`)
+  - `SyncTrackedFast`: lock-free `O(1)` dirty-field cache for `SyncObject TrackedField::Edit/Set` (6,198 GameCore sites), eliminating redundant MSVC RB-tree traversals during `BehaviorTree` & AI turn mutations
+  - `TradePathFast`: lock-free per-batch/per-search memoization for `Trade::Pathfinder` callbacks (`CanEnter`, `GetCost`, `ComputeMovesLeft`, `GetTunnelCount`) during `Trade::Manager::CacheRoutesForCity` and `AI::Trade`
+  - `Profiler`: lightweight per-turn & session Top-N hotspot profiler across 44 verified `GameCore_XP2` targets (`turn`, `ai`, `aijob`, `effects`, `path`, `lua`); defaults to `Enable=1` when `CIV6_PERF_DEV_BUILD=ON` (dev default) and `Enable=0` when `CIV6_PERF_DEV_BUILD=OFF` (release builds)
+- **FrontEnd Optimization Menu UI** (`assets/ui/FrontEnd/FrontEndUI_Civ6PerfConfig.{xml,lua}`):
+  - Main-menu configuration panel backed by `Civ6PerfConfig` Lua globals in `GlobalHost.cpp` with comment-preserving atomic INI saves and persistent restart reminder.
 - **Optional SQL/Lua layer** (`-DCIV6_PERF_INCLUDE_LUA_SQL=ON`, default `ON`):
   - Temporary load-time SQL indexes, `LoadSaveMenu_Shared.lua` cache, Harmony in Diversity `BinaryCompress` bit-diff fix (MIT, adapted from `bingyang1132/civ6-performance`).
 
@@ -39,7 +44,7 @@ No changes to `GlobalHost.cpp`, `GameCoreHost.cpp`, `.modinfo`, or packaging scr
 
 ## Tests
 
-Native Linux unit & differential fuzz tests (14 `ctest` suites covering core framework & persistent `Logger`, `FlatKeyMap`/`SyncFix`, `FastIO` write-window, `SaveList` `ReadAheadPool`, `SqliteFast` policy, `LoadFast` XML filter, `FtsFast` transaction batching, `StringInternFast` 8-thread stress test, `SaveFast` chunked `Z_SYNC_FLUSH` zero-over-read roundtrip & 8-thread stress test, `RenderPoolFast` pre-growth & pointer-relocation tests, `Profiler` aggregator, `EffectsFast` 10,000-scenario parity + complexity benchmarks, `PathfinderFast` 60,000-op open-set + 1,500-search hex A* parity & Huge-map benchmarks, and `CityPlotIndex` 4,000-op mutation/query parity & Huge-map benchmarks):
+Native Linux unit & differential fuzz tests (17 `ctest` suites covering core framework & persistent `Logger`, `FlatKeyMap`/`SyncFix`, `FastIO` write-window, `SaveList` `ReadAheadPool`, `SqliteFast` policy, `LoadFast` XML filter, `FtsFast` transaction batching, `StringInternFast` 8-thread stress test, `SaveFast` `FastDeflate` + `Z_SYNC_FLUSH` zero-over-read roundtrip & 8-thread stress test, `RenderPoolFast` pre-growth & pointer-relocation tests, `Profiler` aggregator, `EffectsFast` 10,000-scenario parity + complexity benchmarks, `PathfinderFast` 60,000-op open-set + 1,500-search hex A* parity & Huge-map benchmarks, `CityPlotIndex` 4,000-op mutation/query parity & Huge-map benchmarks, `CityEvalCache` 6-cache parity/eviction/multi-thread tests, `SyncTrackedFast` O(1) cache & invalidation parity tests, and `TradePathFast` per-batch/per-search memoization tests):
 
 ```bash
 cmake -S . -B build-host -G Ninja

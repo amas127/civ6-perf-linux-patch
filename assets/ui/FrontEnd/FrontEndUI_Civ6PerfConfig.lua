@@ -354,6 +354,10 @@ local kCheckSpecs = {
       en = "SyncTrackedFast — O(1) Dirty Cache", zh = "SyncTrackedFast — 同步脏字段缓存",
       tipEn = "Lock-free O(1) dirty-field cache eliminating redundant RB-tree walks in BehaviorTree & AI turns.",
       tipZh = "O(1) 脏字段缓存，大幅减少 AI 回合与行为树更新时的红黑树查找。" },
+    { id = "ChkTradePathFast", section = "TradePathFast", key = "Enable", def = true, safe = false,
+      en = "TradePathFast — Trade PF Cache", zh = "TradePathFast — 商路寻路缓存",
+      tipEn = "Lock-free per-batch/per-search memoization for Trade::Pathfinder callbacks during route caching and AI trade.",
+      tipZh = "商路寻路无锁记忆化缓存，加速每回合商路缓存与 AI 商路评估。" },
 
     -- Diagnostics & secondary booleans
     { id = "ChkProfiler", section = "Profiler", key = "Enable", def = false, devDef = true, safe = false, labelKey = "CHK_PROFILER",

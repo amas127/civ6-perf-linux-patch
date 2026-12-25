@@ -134,24 +134,27 @@
                             Anchor="L,T" Offset="12,230" Size="364,24" States="8" FontSize="16"
                             TextOffset="-8,0" String="PathfinderFast" />
 
-                <!-- Right column (2 modules + Diagnostics) -->
+                <!-- Right column (3 modules + Diagnostics) -->
                 <GridButton ID="ChkCityEvalCache" Style="CheckBoxControl"
                             Anchor="L,T" Offset="404,54" Size="364,24" States="8" FontSize="16"
                             TextOffset="-8,0" String="CityEvalCache" />
                 <GridButton ID="ChkSyncTrackedFast" Style="CheckBoxControl"
                             Anchor="L,T" Offset="404,98" Size="364,24" States="8" FontSize="16"
                             TextOffset="-8,0" String="SyncTrackedFast" />
+                <GridButton ID="ChkTradePathFast" Style="CheckBoxControl"
+                            Anchor="L,T" Offset="404,142" Size="364,24" States="8" FontSize="16"
+                            TextOffset="-8,0" String="TradePathFast" />
 
                 <Label ID="GameCoreDiagHeader" Style="FontNormal16" FontStyle="Stroke"
-                       Anchor="L,T" Offset="404,150"
+                       Anchor="L,T" Offset="404,188"
                        Color="28,48,72,255" EffectColor="255,255,255,175"
                        String="LOC_CIV6PERF_DIAG_HEADER" />
 
                 <GridButton ID="ChkProfiler" Style="CheckBoxControl"
-                            Anchor="L,T" Offset="404,186" Size="364,24" States="8" FontSize="16"
+                            Anchor="L,T" Offset="404,218" Size="364,24" States="8" FontSize="16"
                             TextOffset="-8,0" String="Profiler" />
                 <GridButton ID="ChkProfilerLogEveryTurn" Style="CheckBoxControl"
-                            Anchor="L,T" Offset="404,230" Size="364,24" States="8" FontSize="16"
+                            Anchor="L,T" Offset="404,258" Size="364,24" States="8" FontSize="16"
                             TextOffset="-8,0" String="ProfilerLogEveryTurn" />
 
                 <Label ID="GameCoreTabHint" Style="FontNormal16" FontStyle="Stroke"
