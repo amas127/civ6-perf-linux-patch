@@ -212,13 +212,13 @@ def main() -> int:
     if gc_path.is_file():
         pe = PEImage(gc_path)
         cnt, fail = verify_gamecore(pe, REPO_ROOT / "modules/gamecore/GameCoreTargets.h")
-        if fail or cnt != 115:
+        if fail or cnt != 120:
             ok = False
             print(f"FAIL: GameCore vs {gc_path.name} ({cnt} checked): {fail}")
         else:
             print(f"PASS: GameCore vs {gc_path.name} ({cnt}/{cnt} prologues/sites/rels match)")
         pcnt, pfail = verify_profiler_probes(pe, REPO_ROOT / "modules/gamecore/profiler/ProfilerTargets.h")
-        if pfail or pcnt != 24:
+        if pfail or pcnt != 34:
             ok = False
             print(f"FAIL: Profiler vs {gc_path.name} ({pcnt} checked): {pfail}")
         else:

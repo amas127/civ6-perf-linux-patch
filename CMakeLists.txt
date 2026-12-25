@@ -131,6 +131,7 @@ if(WIN32)
         modules/gamecore/effects_fast/EffectsFastModule.cpp
         modules/gamecore/pathfinder_fast/PathfinderFastModule.cpp
         modules/gamecore/city_eval_cache/CityEvalCacheModule.cpp
+        modules/gamecore/sync_tracked_fast/SyncTrackedModule.cpp
         modules/gamecore/profiler/ProfilerModule.cpp
     )
 
@@ -269,4 +270,10 @@ else()
     target_compile_options(test_city_eval_cache PRIVATE ${HOST_TEST_FLAGS} -pthread)
     target_link_libraries(test_city_eval_cache PRIVATE pthread)
     add_test(NAME gamecore_city_eval_cache COMMAND test_city_eval_cache)
+
+    add_executable(test_sync_tracked_fast tests/test_sync_tracked_fast.cpp)
+    target_include_directories(test_sync_tracked_fast PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_options(test_sync_tracked_fast PRIVATE ${HOST_TEST_FLAGS} -pthread)
+    target_link_libraries(test_sync_tracked_fast PRIVATE pthread)
+    add_test(NAME gamecore_sync_tracked_fast COMMAND test_sync_tracked_fast)
 endif()
