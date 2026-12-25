@@ -5,6 +5,13 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 option(CIV6_PERF_INCLUDE_LUA_SQL "Include SQL/Lua performance layer in the generated modinfo" ON)
+option(CIV6_PERF_DEV_BUILD "Enable development defaults (e.g. [Profiler] Enable=1)" ON)
+
+if(CIV6_PERF_DEV_BUILD)
+    set(CIV6PERF_DEV_BUILD_VAL 1)
+else()
+    set(CIV6PERF_DEV_BUILD_VAL 0)
+endif()
 
 # Native Linux build mode builds and runs unit tests via ctest.
 # Windows cross-compile build mode (with CMAKE_TOOLCHAIN_FILE) builds the two Civ6DllLoader host DLLs.
@@ -31,6 +38,8 @@ if(WIN32)
         -DUNICODE
         -D_UNICODE
         -DCIV6PERF_VERSION_STR=\"${PROJECT_VERSION}\"
+        -DCIV6PERF_DEV_BUILD=${CIV6PERF_DEV_BUILD_VAL}
+        -DCIV6PERF_PROFILER_DEFAULT_ENABLE=${CIV6PERF_DEV_BUILD_VAL}
         -fms-extensions
         -Wall
         -Wextra
@@ -200,6 +209,29 @@ if(WIN32)
         "${CMAKE_CURRENT_BINARY_DIR}/Civ6PerfLinuxPatch.modinfo"
         @ONLY
     )
+
+    # Generate Civ6PerfLinux.ini with build-mode [Profiler] defaults (1 in dev, 0 in release).
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets/Civ6PerfLinux.ini"
+    )
+    file(READ "${CMAKE_CURRENT_SOURCE_DIR}/assets/Civ6PerfLinux.ini" _ini_content)
+    string(FIND "${_ini_content}" "[Profiler]" _prof_pos)
+    if(_prof_pos EQUAL -1)
+        message(FATAL_ERROR "[Profiler] section missing from assets/Civ6PerfLinux.ini")
+    endif()
+    string(SUBSTRING "${_ini_content}" 0 ${_prof_pos} _ini_head)
+    string(SUBSTRING "${_ini_content}" ${_prof_pos} -1 _ini_tail)
+    string(FIND "${_ini_tail}" "\n[" _next_sec_pos)
+    if(_next_sec_pos GREATER -1)
+        string(SUBSTRING "${_ini_tail}" 0 ${_next_sec_pos} _prof_sec)
+        string(SUBSTRING "${_ini_tail}" ${_next_sec_pos} -1 _ini_rest)
+    else()
+        set(_prof_sec "${_ini_tail}")
+        set(_ini_rest "")
+    endif()
+    string(REGEX REPLACE "\nEnable=[01]" "\nEnable=${CIV6PERF_DEV_BUILD_VAL}" _prof_sec "${_prof_sec}")
+    string(REGEX REPLACE "\nLogEveryTurn=[01]" "\nLogEveryTurn=${CIV6PERF_DEV_BUILD_VAL}" _prof_sec "${_prof_sec}")
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/Civ6PerfLinux.ini" "${_ini_head}${_prof_sec}${_ini_rest}")
 else()
     enable_testing()
 

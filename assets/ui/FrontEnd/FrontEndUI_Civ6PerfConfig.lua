@@ -31,6 +31,12 @@ local function NeedsRestart()
     return false;
 end
 
+local function IsDevBuild()
+    return HasPerfApi()
+        and type(Civ6PerfConfig.IsDevBuild) == "function"
+        and (Civ6PerfConfig.IsDevBuild() == true);
+end
+
 -- ===========================================================================
 -- Trilingual text table (en_US / zh_Hans_CN / zh_Hant_HK)
 -- ===========================================================================
@@ -350,10 +356,10 @@ local kCheckSpecs = {
       tipZh = "O(1) 脏字段缓存，大幅减少 AI 回合与行为树更新时的红黑树查找。" },
 
     -- Diagnostics & secondary booleans
-    { id = "ChkProfiler", section = "Profiler", key = "Enable", def = false, safe = false, labelKey = "CHK_PROFILER",
-      tipEn = "Opt-in GameCore_XP2 hotspot profiler (logs Top-N turn hotspots to Civ6PerfLinux_GameCore.log). Keep off for best speed.",
-      tipZh = "可选 GameCore 热点分析器（向日志输出 Top-N 耗时函数）。日常游玩建议保持关闭。" },
-    { id = "ChkProfilerLogEveryTurn", section = "Profiler", key = "LogEveryTurn", def = false, safe = false, labelKey = "CHK_PROFILER_TURN",
+    { id = "ChkProfiler", section = "Profiler", key = "Enable", def = false, devDef = true, safe = false, labelKey = "CHK_PROFILER",
+      tipEn = "GameCore_XP2 hotspot profiler (logs Top-N turn hotspots to Civ6PerfLinux_GameCore.log; default on in dev builds, off in release).",
+      tipZh = "GameCore 热点分析器（向日志输出 Top-N 耗时函数；开发版默认开启，发布版默认关闭）。" },
+    { id = "ChkProfilerLogEveryTurn", section = "Profiler", key = "LogEveryTurn", def = false, devDef = true, safe = false, labelKey = "CHK_PROFILER_TURN",
       tipEn = "When Profiler is enabled, flush Top-N hotspot summary after every turn.",
       tipZh = "启用 Profiler 时，每回合结束输出一次热点汇总。" },
     { id = "ChkFastDeflate", section = "SaveFast", key = "FastDeflate", def = true, safe = false, labelKey = "CHK_FAST_DEFLATE",
@@ -443,15 +449,26 @@ local function StateKey(section, key)
     return section .. "." .. key;
 end
 
+local function CheckDefault(spec, mode)
+    if mode == "safe" then
+        return spec.safe == true;
+    end
+    if spec.devDef ~= nil and IsDevBuild() then
+        return spec.devDef == true;
+    end
+    return spec.def == true;
+end
+
 -- ===========================================================================
 -- Load / Refresh / Save
 -- ===========================================================================
 local function LoadStateFromDisk()
     g_state = {};
     for _, spec in ipairs(kCheckSpecs) do
-        local v = spec.def;
+        local defVal = CheckDefault(spec, "recommended");
+        local v = defVal;
         if HasPerfApi() then
-            v = Civ6PerfConfig.GetBool(spec.section, spec.key, spec.def) == true;
+            v = Civ6PerfConfig.GetBool(spec.section, spec.key, defVal) == true;
         end
         g_state[StateKey(spec.section, spec.key)] = v;
     end
@@ -594,10 +611,8 @@ end
 
 local function ApplyPreset(mode)
     for _, spec in ipairs(kCheckSpecs) do
-        local v = spec.def;
-        if mode == "safe" then
-            v = spec.safe;
-        elseif mode == "disable" then
+        local v = CheckDefault(spec, mode);
+        if mode == "disable" then
             if spec.section == "General" then
                 v = false;
             else

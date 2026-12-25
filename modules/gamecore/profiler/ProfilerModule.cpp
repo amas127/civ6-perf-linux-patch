@@ -18,6 +18,10 @@
 #include <string>
 #include <utility>
 
+#ifndef CIV6PERF_PROFILER_DEFAULT_ENABLE
+#define CIV6PERF_PROFILER_DEFAULT_ENABLE 1
+#endif
+
 namespace civ6perf::profiler {
 
 namespace {
@@ -26,16 +30,17 @@ typedef uintptr_t(__fastcall* FnGeneric)(uintptr_t, uintptr_t, uintptr_t, uintpt
 typedef bool(__fastcall* FnGeneratePath)(void*, int, int, int, int, int, bool);
 
 static constexpr const char* kMod = "Profiler";
+static constexpr bool kDefaultProfilerEnable = (CIV6PERF_PROFILER_DEFAULT_ENABLE != 0);
 
 static Logger* g_log = nullptr;
 static void* g_orig[kProbeCount] = {};
 static ProfilerAggregator<kProbeCount> g_agg{};
 static std::atomic<uint64_t> g_turnCount{0};
 
-static bool g_cfgEnable = true;
+static bool g_cfgEnable = kDefaultProfilerEnable;
 static char g_cfgGroups[128] = "turn,ai,aijob,effects,path,lua";
-static int g_cfgTopN = 10;
-static bool g_cfgLogEveryTurn = true;
+static int g_cfgTopN = 20;
+static bool g_cfgLogEveryTurn = kDefaultProfilerEnable;
 static double g_ticksToMs = 0.0;
 
 static void LogHotspotTable(const char* header, const HotspotEntry* rows, size_t n, bool showMax) {
@@ -112,15 +117,15 @@ public:
 
     void LoadConfig(const Config& cfg, Logger& log) override {
         std::string w;
-        g_cfgEnable = cfg.GetBool(kMod, "Enable", true, &w);
+        g_cfgEnable = cfg.GetBool(kMod, "Enable", kDefaultProfilerEnable, &w);
         if (!w.empty()) { log.ModuleSay(kMod, "config warning: %s", w.c_str()); w.clear(); }
         const std::string groups = cfg.GetString(kMod, "Groups", "turn,ai,aijob,effects,path,lua");
         snprintf(g_cfgGroups, sizeof g_cfgGroups, "%s", groups.c_str());
-        g_cfgTopN = cfg.GetInt(kMod, "TopN", 10, &w);
+        g_cfgTopN = cfg.GetInt(kMod, "TopN", 20, &w);
         if (!w.empty()) { log.ModuleSay(kMod, "config warning: %s", w.c_str()); w.clear(); }
         if (g_cfgTopN < 1) g_cfgTopN = 1;
         if (g_cfgTopN > static_cast<int>(kProbeCount)) g_cfgTopN = static_cast<int>(kProbeCount);
-        g_cfgLogEveryTurn = cfg.GetBool(kMod, "LogEveryTurn", true, &w);
+        g_cfgLogEveryTurn = cfg.GetBool(kMod, "LogEveryTurn", kDefaultProfilerEnable, &w);
         if (!w.empty()) { log.ModuleSay(kMod, "config warning: %s", w.c_str()); w.clear(); }
     }
 

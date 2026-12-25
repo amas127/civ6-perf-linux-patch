@@ -31,6 +31,10 @@
 #define CIV6PERF_VERSION_STR "0.1.0"
 #endif
 
+#ifndef CIV6PERF_DEV_BUILD
+#define CIV6PERF_DEV_BUILD 1
+#endif
+
 namespace {
 
 using namespace civ6perf;
@@ -330,6 +334,13 @@ static int __fastcall lPerfGetRuntimeStatus(void* L) {
     return 1;
 }
 
+static int __fastcall lPerfIsDevBuild(void* L) {
+    HostState* h = g_host.load(std::memory_order_acquire);
+    if (!h || !h->api || !h->api->LuaPushBoolean) return 0;
+    h->api->LuaPushBoolean(L, CIV6PERF_DEV_BUILD != 0);
+    return 1;
+}
+
 static void ExposeConfigLuaGlobals(void* L) {
     HostState* h = g_host.load(std::memory_order_acquire);
     if (!L || !h || !h->api || !h->api->LuaNewGlobalTable ||
@@ -337,7 +348,7 @@ static void ExposeConfigLuaGlobals(void* L) {
         return;
     }
     HookAPI* api = h->api;
-    api->LuaNewGlobalTable(L, "Civ6PerfConfig", 0, 9);
+    api->LuaNewGlobalTable(L, "Civ6PerfConfig", 0, 10);
     api->LuaPushCFunctionField(L, -1, "GetVersion",
         reinterpret_cast<void*>(&lPerfGetVersion), "Civ6Perf_GetVersion");
     api->LuaPushCFunctionField(L, -1, "GetIniPath",
@@ -356,6 +367,8 @@ static void ExposeConfigLuaGlobals(void* L) {
         reinterpret_cast<void*>(&lPerfSetBatch), "Civ6Perf_SetBatch");
     api->LuaPushCFunctionField(L, -1, "GetRuntimeStatus",
         reinterpret_cast<void*>(&lPerfGetRuntimeStatus), "Civ6Perf_GetRuntimeStatus");
+    api->LuaPushCFunctionField(L, -1, "IsDevBuild",
+        reinterpret_cast<void*>(&lPerfIsDevBuild), "Civ6Perf_IsDevBuild");
     api->LuaPop(L, 1);
 }
 
