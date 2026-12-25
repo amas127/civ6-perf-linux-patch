@@ -1,4 +1,4 @@
-// ProfilerModule - Opt-in lightweight GameCore_XP2 hotspot profiler (Enable=0 by default).
+// ProfilerModule - Lightweight GameCore_XP2 hotspot profiler (Enable=1 dev default).
 //
 // Hooks curated high-level turn / AI / AI-job / GameEffects / Pathfinder / Lua functions
 // via HookMux (at low priority so optimization modules always take precedence) and logs
@@ -32,7 +32,7 @@ static void* g_orig[kProbeCount] = {};
 static ProfilerAggregator<kProbeCount> g_agg{};
 static std::atomic<uint64_t> g_turnCount{0};
 
-static bool g_cfgEnable = false;
+static bool g_cfgEnable = true;
 static char g_cfgGroups[128] = "turn,ai,aijob,effects,path,lua";
 static int g_cfgTopN = 10;
 static bool g_cfgLogEveryTurn = true;
@@ -112,7 +112,7 @@ public:
 
     void LoadConfig(const Config& cfg, Logger& log) override {
         std::string w;
-        g_cfgEnable = cfg.GetBool(kMod, "Enable", false, &w);
+        g_cfgEnable = cfg.GetBool(kMod, "Enable", true, &w);
         if (!w.empty()) { log.ModuleSay(kMod, "config warning: %s", w.c_str()); w.clear(); }
         const std::string groups = cfg.GetString(kMod, "Groups", "turn,ai,aijob,effects,path,lua");
         snprintf(g_cfgGroups, sizeof g_cfgGroups, "%s", groups.c_str());
