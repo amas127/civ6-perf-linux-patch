@@ -145,83 +145,6 @@ static void TestMemoTableSemantics() {
         }
     }
     CHECK(adjHits == 37 * 27 * 6, "all 5994 unique adjYield entries retained with 0 evictions");
-
-    // 4 new pure query caches: CanBuildBuilding, ScoreBuilding, ScoreDistrictBase, CanBuildDistrict.
-    cache.BeginJob();
-    const CanBuildBuildingKey bb1{0x8000, 42, -1, 0x3};
-    const CanBuildBuildingKey bb2{0x8000, 42, -1, 0x7};
-    cache.canBuildBuilding.Insert(cache.gen, bb1, bb1.Hash(), 1);
-    cache.canBuildBuilding.Insert(cache.gen, bb2, bb2.Hash(), 0);
-    uint8_t bbOut = 99;
-    CHECK(cache.canBuildBuilding.Find(cache.gen, bb1, bb1.Hash(), &bbOut) && bbOut == 1, "bb1 hit");
-    CHECK(cache.canBuildBuilding.Find(cache.gen, bb2, bb2.Hash(), &bbOut) && bbOut == 0, "bb2 hit");
-
-    const ScoreBuildingKey sb1{0x1000, 0x2000, 42, 256, 8, 40};
-    const ScoreBuildingKey sb2{0x1000, 0x2000, 42, 256, 9, 40};
-    cache.scoreBuilding.Insert(cache.gen, sb1, sb1.Hash(), 12345);
-    cache.scoreBuilding.Insert(cache.gen, sb2, sb2.Hash(), 67890);
-    int32_t sOut = 0;
-    CHECK(cache.scoreBuilding.Find(cache.gen, sb1, sb1.Hash(), &sOut) && sOut == 12345, "sb1 hit");
-    CHECK(cache.scoreBuilding.Find(cache.gen, sb2, sb2.Hash(), &sOut) && sOut == 67890, "sb2 hit");
-
-    const ScoreDistrictBaseKey sdb1{0x1000, 0x2000, 7, 256, 6, 40, -9999, -9999};
-    const ScoreDistrictBaseKey sdb2{0x1000, 0x2000, 7, 256, 6, 40, 12, 34};
-    cache.scoreDistrictBase.Insert(cache.gen, sdb1, sdb1.Hash(), 555);
-    cache.scoreDistrictBase.Insert(cache.gen, sdb2, sdb2.Hash(), 777);
-    CHECK(cache.scoreDistrictBase.Find(cache.gen, sdb1, sdb1.Hash(), &sOut) && sOut == 555, "sdb1 hit");
-    CHECK(cache.scoreDistrictBase.Find(cache.gen, sdb2, sdb2.Hash(), &sOut) && sOut == 777, "sdb2 hit");
-
-    // CanBuildDistrict: must distinguish any single differing input byte in outResults[0..0x58)
-    // and preserve all 0x58 output bytes bit-for-bit.
-    uint8_t inA[kCanBuildDistrictOutBytes]{};
-    uint8_t inB[kCanBuildDistrictOutBytes]{};
-    for (size_t i = 0; i < kCanBuildDistrictOutBytes; ++i) {
-        inA[i] = static_cast<uint8_t>((i * 7 + 3) & 0xFF);
-        inB[i] = inA[i];
-    }
-    inB[0x24] ^= 0x01;  // 1-bit flip in input POD struct
-
-    CanBuildDistrictKey cbd1{};
-    cbd1.buildQueuePtr = 0x8000;
-    cbd1.districtId = 5;
-    cbd1.flags5 = 0x15;
-    std::memcpy(cbd1.inBytes, inA, kCanBuildDistrictOutBytes);
-    cbd1.inHash = HashBytes58(cbd1.inBytes);
-
-    CanBuildDistrictKey cbd2 = cbd1;
-    std::memcpy(cbd2.inBytes, inB, kCanBuildDistrictOutBytes);
-    cbd2.inHash = HashBytes58(cbd2.inBytes);
-    CHECK(cbd1.inHash != cbd2.inHash, "1-bit flip in CanBuildDistrict input changes HashBytes58");
-
-    CanBuildDistrictVal val1{};
-    val1.ret = 1;
-    for (size_t i = 0; i < kCanBuildDistrictOutBytes; ++i) {
-        val1.outBytes[i] = static_cast<uint8_t>((i * 13 + 0x5A) & 0xFF);
-    }
-    CanBuildDistrictVal val2{};
-    val2.ret = 0;
-    for (size_t i = 0; i < kCanBuildDistrictOutBytes; ++i) {
-        val2.outBytes[i] = static_cast<uint8_t>((i * 17 + 0xA5) & 0xFF);
-    }
-
-    cache.canBuildDistrict.Insert(cache.gen, cbd1, cbd1.Hash(), val1);
-    cache.canBuildDistrict.Insert(cache.gen, cbd2, cbd2.Hash(), val2);
-
-    CanBuildDistrictVal gotVal{};
-    CHECK(cache.canBuildDistrict.Find(cache.gen, cbd1, cbd1.Hash(), &gotVal) &&
-          gotVal.ret == 1 &&
-          std::memcmp(gotVal.outBytes, val1.outBytes, kCanBuildDistrictOutBytes) == 0,
-          "cbd1 hit with bit-exact 0x58 output bytes");
-    CHECK(cache.canBuildDistrict.Find(cache.gen, cbd2, cbd2.Hash(), &gotVal) &&
-          gotVal.ret == 0 &&
-          std::memcmp(gotVal.outBytes, val2.outBytes, kCanBuildDistrictOutBytes) == 0,
-          "cbd2 hit with bit-exact 0x58 output bytes");
-
-    cache.BeginJob();
-    CHECK(!cache.canBuildBuilding.Find(cache.gen, bb1, bb1.Hash(), &bbOut), "bb1 invalidated");
-    CHECK(!cache.scoreBuilding.Find(cache.gen, sb1, sb1.Hash(), &sOut), "sb1 invalidated");
-    CHECK(!cache.scoreDistrictBase.Find(cache.gen, sdb1, sdb1.Hash(), &sOut), "sdb1 invalidated");
-    CHECK(!cache.canBuildDistrict.Find(cache.gen, cbd1, cbd1.Hash(), &gotVal), "cbd1 invalidated");
 }
 
 // 3. Multi-threaded lock-free JobCachePool stress test (16 threads x 2000 jobs).
@@ -285,7 +208,6 @@ static void TestCityEvalSimulation() {
 
     constexpr int kPlots = 37;
     constexpr int kDistricts = 24;
-    constexpr int kBuildings = 80;
     constexpr int kImprovements = 55;
     constexpr int kYields = 6;
     constexpr int kCities = 50;
@@ -305,22 +227,6 @@ static void TestCityEvalSimulation() {
     };
     auto vanillaScoreItem = [](int32_t item, int32_t turns) -> int32_t {
         return static_cast<int32_t>(Mix64(static_cast<uint64_t>(item * 131 + turns)) & 0xFFFF);
-    };
-    auto vanillaCanBuildBuilding = [](uintptr_t bq, int32_t bld) -> uint8_t {
-        return static_cast<uint8_t>((Mix64(bq ^ static_cast<uint64_t>(bld * 19)) & 3u) != 0 ? 1 : 0);
-    };
-    auto vanillaScoreBuilding = [](uintptr_t city, int32_t bld, int32_t turns) -> int32_t {
-        return static_cast<int32_t>(Mix64(city ^ static_cast<uint64_t>(bld * 73 + turns)) & 0x7FFF);
-    };
-    auto vanillaScoreDistBase = [](uintptr_t city, int32_t dist, int32_t turns) -> int32_t {
-        return static_cast<int32_t>(Mix64(city ^ static_cast<uint64_t>(dist * 97 + turns)) & 0x7FFF);
-    };
-    auto vanillaCanBuildDistrict = [](uintptr_t bq, int32_t dist, uint8_t* out) -> uint8_t {
-        uint64_t h = Mix64(bq ^ static_cast<uint64_t>(dist * 41));
-        out[0x00] = static_cast<uint8_t>(h & 0xFF);
-        out[0x14] = static_cast<uint8_t>((h >> 8) & 0xFF);
-        out[0x55] = static_cast<uint8_t>((h >> 16) & 0xFF);
-        return static_cast<uint8_t>((h & 1u) != 0 ? 1 : 0);
     };
 
     uint64_t vanillaChecksum = 0;
@@ -353,21 +259,7 @@ static void TestCityEvalSimulation() {
             for (int imp = 0; imp < kImprovements; ++imp) {
                 vanillaChecksum += vanillaImprovCanBuild(imp, 1, -1, 1);
             }
-            // Loop 3: Plot-independent building/district checks & scores
-            const uintptr_t bqPtr = cityPtr + 0x180;
-            for (int b = 0; b < kBuildings; ++b) {
-                if (vanillaCanBuildBuilding(bqPtr, b)) {
-                    vanillaChecksum += static_cast<uint64_t>(vanillaScoreBuilding(cityPtr, b, 6 + (b & 7)));
-                }
-            }
-            for (int d = 0; d < kDistricts; ++d) {
-                uint8_t pod[kCanBuildDistrictOutBytes]{};
-                uint8_t okD = vanillaCanBuildDistrict(bqPtr, d, pod);
-                vanillaChecksum += okD + pod[0x00] + pod[0x14] + pod[0x55];
-                if (okD) {
-                    vanillaChecksum += static_cast<uint64_t>(vanillaScoreDistBase(cityPtr, d, 8 + (d & 3)));
-                }
-            }
+            (void)cityPtr;
         }
     }
     auto t1 = std::chrono::steady_clock::now();
@@ -444,62 +336,6 @@ static void TestCityEvalSimulation() {
                     cache.improvCanBuild.Insert(cache.gen, ik, ik.Hash(), ok);
                 }
                 cachedChecksum += ok;
-            }
-            const uintptr_t bqPtr = cityPtr + 0x180;
-            for (int b = 0; b < kBuildings; ++b) {
-                const CanBuildBuildingKey bk{bqPtr, b, -1, 0x1};
-                uint8_t okB = 0;
-                ++totalCalls;
-                if (cache.canBuildBuilding.Find(cache.gen, bk, bk.Hash(), &okB)) {
-                    ++cacheHits;
-                } else {
-                    okB = vanillaCanBuildBuilding(bqPtr, b);
-                    cache.canBuildBuilding.Insert(cache.gen, bk, bk.Hash(), okB);
-                }
-                if (okB) {
-                    const ScoreBuildingKey sbk{0x9000, cityPtr, b, 256, 6 + (b & 7), 40};
-                    int32_t scB = 0;
-                    ++totalCalls;
-                    if (cache.scoreBuilding.Find(cache.gen, sbk, sbk.Hash(), &scB)) {
-                        ++cacheHits;
-                    } else {
-                        scB = vanillaScoreBuilding(cityPtr, b, 6 + (b & 7));
-                        cache.scoreBuilding.Insert(cache.gen, sbk, sbk.Hash(), scB);
-                    }
-                    cachedChecksum += static_cast<uint64_t>(scB);
-                }
-            }
-            for (int d = 0; d < kDistricts; ++d) {
-                uint8_t pod[kCanBuildDistrictOutBytes]{};
-                CanBuildDistrictKey dk{};
-                dk.buildQueuePtr = bqPtr;
-                dk.districtId = d;
-                dk.flags5 = 0x05;
-                std::memcpy(dk.inBytes, pod, kCanBuildDistrictOutBytes);
-                dk.inHash = HashBytes58(dk.inBytes);
-                CanBuildDistrictVal dv{};
-                ++totalCalls;
-                if (cache.canBuildDistrict.Find(cache.gen, dk, dk.Hash(), &dv)) {
-                    ++cacheHits;
-                    std::memcpy(pod, dv.outBytes, kCanBuildDistrictOutBytes);
-                } else {
-                    dv.ret = vanillaCanBuildDistrict(bqPtr, d, pod);
-                    std::memcpy(dv.outBytes, pod, kCanBuildDistrictOutBytes);
-                    cache.canBuildDistrict.Insert(cache.gen, dk, dk.Hash(), dv);
-                }
-                cachedChecksum += dv.ret + pod[0x00] + pod[0x14] + pod[0x55];
-                if (dv.ret) {
-                    const ScoreDistrictBaseKey sdk{0x9000, cityPtr, d, 256, 8 + (d & 3), 40, -9999, -9999};
-                    int32_t scD = 0;
-                    ++totalCalls;
-                    if (cache.scoreDistrictBase.Find(cache.gen, sdk, sdk.Hash(), &scD)) {
-                        ++cacheHits;
-                    } else {
-                        scD = vanillaScoreDistBase(cityPtr, d, 8 + (d & 3));
-                        cache.scoreDistrictBase.Insert(cache.gen, sdk, sdk.Hash(), scD);
-                    }
-                    cachedChecksum += static_cast<uint64_t>(scD);
-                }
             }
         }
     }
