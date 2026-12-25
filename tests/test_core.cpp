@@ -50,6 +50,42 @@ static void TestConfig() {
     printf("PASS: TestConfig\n");
 }
 
+static void TestConfigUpdate() {
+    const std::string orig =
+        "; Header comment\n"
+        "[General]\n"
+        "EnableGlobal=1 ; keep inline\n"
+        "EnableGameCore=1\n"
+        "\n"
+        "[Engine]\n"
+        "; Engine note\n"
+        "Enable=1\n"
+        "EOSThrottleMs=250\n";
+
+    std::vector<Config::EntryUpdate> updates = {
+        {"General", "EnableGlobal", "0"},
+        {"Engine", "EOSThrottleMs", "500"},
+        {"Engine", "HybridPCoreAffinity", "2"},
+        {"Profiler", "Enable", "0"},
+        {"Profiler", "LogEveryTurn", "0"},
+    };
+
+    const std::string updated = Config::UpdateText(orig, updates);
+    assert(updated.find("; Header comment\n") != std::string::npos);
+    assert(updated.find("; Engine note\n") != std::string::npos);
+    assert(updated.find("EnableGlobal=0 ; keep inline\n") != std::string::npos);
+
+    Config parsed = Config::Parse(updated);
+    assert(parsed.GetBool("General", "EnableGlobal", true) == false);
+    assert(parsed.GetBool("General", "EnableGameCore", false) == true);
+    assert(parsed.GetBool("Engine", "Enable", false) == true);
+    assert(parsed.GetInt("Engine", "EOSThrottleMs", 0) == 500);
+    assert(parsed.GetInt("Engine", "HybridPCoreAffinity", 0) == 2);
+    assert(parsed.GetBool("Profiler", "Enable", true) == false);
+    assert(parsed.GetBool("Profiler", "LogEveryTurn", true) == false);
+    printf("PASS: TestConfigUpdate\n");
+}
+
 static void TestTargetVerify() {
     uint8_t buf[64]{};
     for (size_t i = 0; i < sizeof(buf); ++i) buf[i] = static_cast<uint8_t>(i * 7 + 3);
@@ -301,6 +337,7 @@ static void TestLogger() {
 
 int main() {
     TestConfig();
+    TestConfigUpdate();
     TestTargetVerify();
     TestHookMux();
     TestHybridTopology();

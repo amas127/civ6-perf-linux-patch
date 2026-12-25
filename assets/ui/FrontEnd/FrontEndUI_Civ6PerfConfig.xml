@@ -1,0 +1,272 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  FrontEndUI_Civ6PerfConfig.xml — Main-menu Optimization Config Panel
+  Auto-discovered and injected into AdditionalFrontEndUI by Civ6DllLoader's UiInject.
+  Reads and atomically writes Binaries/Win64/Plugins/Civ6PerfLinux.ini via the
+  Civ6PerfConfig Lua table exposed by Civ6PerfLinux_Global.dll.
+  NOTE: Keep CheckBoxControl height strictly at 24 (9-slice texture invariant),
+        and never set explicit Size on Align="Center" Labels (use WrapWidth only).
+-->
+<Context Name="Civ6PerfConfigUI" Layer="Modal" Size="parent,parent"
+         ColorSet="Beige_Black" Style="FontNormal18" FontStyle="Shadow">
+
+    <!-- ============ Top-right Main Menu Entry Button (left of Loader gear icon) ============ -->
+    <GridButton ID="PerfOpenButton" Anchor="R,T" Offset="58,12" Size="184,36"
+                Style="ButtonControl" FontSize="15"
+                String="LOC_CIV6PERF_OPEN_BTN"
+                ToolTip="LOC_CIV6PERF_OPEN_TOOLTIP" />
+
+    <!-- ============ Optimization Settings Modal (initially hidden) ============ -->
+    <Container ID="PerfPanelRoot" Anchor="C,C" Size="parent,parent" Hidden="1"
+               ConsumeAllMouse="1">
+
+        <Box ID="PerfPanelBackdrop" Anchor="C,C" Size="parent,parent"
+             Color="0,0,0,175" ConsumeAllMouse="1" />
+
+        <!-- 860x620 fits cleanly on 1280x720 (Steam Deck) through 4K displays -->
+        <Grid ID="PerfPanelFrame" Anchor="C,C" Size="860,620" Padding="0,0"
+              Style="WindowFrameTitle" ConsumeAllMouse="1">
+
+            <Button ID="PerfPanelCloseX" Anchor="R,T" Offset="0,0"
+                    Style="CloseButtonSmall" />
+
+            <Label ID="PerfPanelTitle" Anchor="C,T" Offset="0,12"
+                   Style="FontFlair30" FontStyle="Shadow" ColorSet="ResGoldLabelCS"
+                   String="LOC_CIV6PERF_TITLE" />
+
+            <Box Anchor="C,T" Offset="0,52" Size="780,2" Color="122,176,232,235" />
+            <Box Anchor="C,T" Offset="0,54" Size="780,1" Color="0,0,0,170" />
+
+            <!-- ============ Tab Bar ============ -->
+            <GridButton ID="TabBtnGlobal" Anchor="C,T" Offset="-260,66" Size="248,34"
+                        Style="ButtonControl" FontSize="16"
+                        String="LOC_CIV6PERF_TAB_GLOBAL" />
+            <GridButton ID="TabBtnGameCore" Anchor="C,T" Offset="0,66" Size="248,34"
+                        Style="ButtonControl" FontSize="16"
+                        String="LOC_CIV6PERF_TAB_GAMECORE" />
+            <GridButton ID="TabBtnTuning" Anchor="C,T" Offset="260,66" Size="248,34"
+                        Style="ButtonControl" FontSize="16"
+                        String="LOC_CIV6PERF_TAB_TUNING" />
+
+            <!-- Active-tab indicator bars (toggled via SetHide) -->
+            <Box ID="TabIndicator1" Anchor="C,T" Offset="-260,101" Size="244,3"
+                 Color="235,195,95,255" />
+            <Box ID="TabIndicator2" Anchor="C,T" Offset="0,101" Size="244,3"
+                 Color="235,195,95,255" Hidden="1" />
+            <Box ID="TabIndicator3" Anchor="C,T" Offset="260,101" Size="244,3"
+                 Color="235,195,95,255" Hidden="1" />
+
+            <!-- ============ TAB 1: Global Modules ============ -->
+            <Container ID="TabPageGlobal" Anchor="C,T" Offset="0,114" Size="780,356">
+
+                <GridButton ID="ChkEnableGlobal" Style="CheckBoxControl"
+                            Anchor="L,T" Offset="12,6" Size="756,24" States="8" FontSize="18"
+                            TextOffset="-8,0" String="LOC_CIV6PERF_ENABLE_GLOBAL" />
+
+                <Box Anchor="C,T" Offset="0,38" Size="760,1" Color="122,176,232,140" />
+
+                <!-- Left column (6 modules) -->
+                <GridButton ID="ChkSyncFix" Style="CheckBoxControl"
+                            Anchor="L,T" Offset="12,54" Size="364,24" States="8" FontSize="16"
+                            TextOffset="-8,0" String="SyncFix" />
+                <GridButton ID="ChkSaveList" Style="CheckBoxControl"
+                            Anchor="L,T" Offset="12,96" Size="364,24" States="8" FontSize="16"
+                            TextOffset="-8,0" String="SaveList" />
+                <GridButton ID="ChkModQuery" Style="CheckBoxControl"
+                            Anchor="L,T" Offset="12,138" Size="364,24" States="8" FontSize="16"
+                            TextOffset="-8,0" String="ModQuery" />
+                <GridButton ID="ChkFastIO" Style="CheckBoxControl"
+                            Anchor="L,T" Offset="12,180" Size="364,24" States="8" FontSize="16"
+                            TextOffset="-8,0" String="FastIO" />
+                <GridButton ID="ChkEngine" Style="CheckBoxControl"
+                            Anchor="L,T" Offset="12,222" Size="364,24" States="8" FontSize="16"
+                            TextOffset="-8,0" String="Engine" />
+                <GridButton ID="ChkSqliteFast" Style="CheckBoxControl"
+                            Anchor="L,T" Offset="12,264" Size="364,24" States="8" FontSize="16"
+                            TextOffset="-8,0" String="SqliteFast" />
+
+                <!-- Right column (5 modules) -->
+                <GridButton ID="ChkLoadFast" Style="CheckBoxControl"
+                            Anchor="L,T" Offset="404,54" Size="364,24" States="8" FontSize="16"
+                            TextOffset="-8,0" String="LoadFast" />
+                <GridButton ID="ChkFtsFast" Style="CheckBoxControl"
+                            Anchor="L,T" Offset="404,96" Size="364,24" States="8" FontSize="16"
+                            TextOffset="-8,0" String="FtsFast" />
+                <GridButton ID="ChkStringInternFast" Style="CheckBoxControl"
+                            Anchor="L,T" Offset="404,138" Size="364,24" States="8" FontSize="16"
+                            TextOffset="-8,0" String="StringInternFast" />
+                <GridButton ID="ChkSaveFast" Style="CheckBoxControl"
+                            Anchor="L,T" Offset="404,180" Size="364,24" States="8" FontSize="16"
+                            TextOffset="-8,0" String="SaveFast" />
+                <GridButton ID="ChkRenderPoolFast" Style="CheckBoxControl"
+                            Anchor="L,T" Offset="404,222" Size="364,24" States="8" FontSize="16"
+                            TextOffset="-8,0" String="RenderPoolFast" />
+
+                <Label ID="GlobalTabHint" Style="FontNormal16" FontStyle="Stroke"
+                       Anchor="C,T" Offset="0,316" WrapWidth="740" Align="Center"
+                       Color="28,48,72,255" EffectColor="255,255,255,175"
+                       String="LOC_CIV6PERF_GLOBAL_HINT" />
+            </Container>
+
+            <!-- ============ TAB 2: GameCore Modules ============ -->
+            <Container ID="TabPageGameCore" Anchor="C,T" Offset="0,114" Size="780,356" Hidden="1">
+
+                <GridButton ID="ChkEnableGameCore" Style="CheckBoxControl"
+                            Anchor="L,T" Offset="12,6" Size="756,24" States="8" FontSize="18"
+                            TextOffset="-8,0" String="LOC_CIV6PERF_ENABLE_GAMECORE" />
+
+                <Box Anchor="C,T" Offset="0,38" Size="760,1" Color="122,176,232,140" />
+
+                <!-- Left column (5 modules) -->
+                <GridButton ID="ChkGreatWorks" Style="CheckBoxControl"
+                            Anchor="L,T" Offset="12,54" Size="364,24" States="8" FontSize="16"
+                            TextOffset="-8,0" String="GreatWorks" />
+                <GridButton ID="ChkPlotScan" Style="CheckBoxControl"
+                            Anchor="L,T" Offset="12,98" Size="364,24" States="8" FontSize="16"
+                            TextOffset="-8,0" String="PlotScan" />
+                <GridButton ID="ChkBuildingYields" Style="CheckBoxControl"
+                            Anchor="L,T" Offset="12,142" Size="364,24" States="8" FontSize="16"
+                            TextOffset="-8,0" String="BuildingYields" />
+                <GridButton ID="ChkEffectsFast" Style="CheckBoxControl"
+                            Anchor="L,T" Offset="12,186" Size="364,24" States="8" FontSize="16"
+                            TextOffset="-8,0" String="EffectsFast" />
+                <GridButton ID="ChkPathfinderFast" Style="CheckBoxControl"
+                            Anchor="L,T" Offset="12,230" Size="364,24" States="8" FontSize="16"
+                            TextOffset="-8,0" String="PathfinderFast" />
+
+                <!-- Right column (2 modules + Diagnostics) -->
+                <GridButton ID="ChkCityEvalCache" Style="CheckBoxControl"
+                            Anchor="L,T" Offset="404,54" Size="364,24" States="8" FontSize="16"
+                            TextOffset="-8,0" String="CityEvalCache" />
+                <GridButton ID="ChkSyncTrackedFast" Style="CheckBoxControl"
+                            Anchor="L,T" Offset="404,98" Size="364,24" States="8" FontSize="16"
+                            TextOffset="-8,0" String="SyncTrackedFast" />
+
+                <Label ID="GameCoreDiagHeader" Style="FontNormal16" FontStyle="Stroke"
+                       Anchor="L,T" Offset="404,150"
+                       Color="28,48,72,255" EffectColor="255,255,255,175"
+                       String="LOC_CIV6PERF_DIAG_HEADER" />
+
+                <GridButton ID="ChkProfiler" Style="CheckBoxControl"
+                            Anchor="L,T" Offset="404,186" Size="364,24" States="8" FontSize="16"
+                            TextOffset="-8,0" String="Profiler" />
+                <GridButton ID="ChkProfilerLogEveryTurn" Style="CheckBoxControl"
+                            Anchor="L,T" Offset="404,230" Size="364,24" States="8" FontSize="16"
+                            TextOffset="-8,0" String="ProfilerLogEveryTurn" />
+
+                <Label ID="GameCoreTabHint" Style="FontNormal16" FontStyle="Stroke"
+                       Anchor="C,T" Offset="0,312" WrapWidth="740" Align="Center"
+                       Color="28,48,72,255" EffectColor="255,255,255,175"
+                       String="LOC_CIV6PERF_GAMECORE_HINT" />
+            </Container>
+
+            <!-- ============ TAB 3: Tuning & Presets ============ -->
+            <Container ID="TabPageTuning" Anchor="C,T" Offset="0,114" Size="780,356" Hidden="1">
+
+                <!-- Row 1: Engine EOSThrottleMs -->
+                <Label ID="LblTuneEOS" Style="FontNormal16" FontStyle="Stroke"
+                       Anchor="L,T" Offset="12,12" Color="28,48,72,255" EffectColor="255,255,255,175" />
+                <GridButton ID="BtnTuneEOSPrev" Anchor="R,T" Offset="242,6" Size="34,30"
+                            Style="ButtonControl" String="&lt;" />
+                <Box Anchor="R,T" Offset="42,6" Size="196,30" Color="22,32,46,210">
+                    <Label ID="ValTuneEOS" Anchor="C,C" Style="FontNormal16" Color="240,244,250,255" />
+                </Box>
+                <GridButton ID="BtnTuneEOSNext" Anchor="R,T" Offset="4,6" Size="34,30"
+                            Style="ButtonControl" String="&gt;" />
+
+                <!-- Row 2: Engine HybridPCoreAffinity -->
+                <Label ID="LblTuneAffinity" Style="FontNormal16" FontStyle="Stroke"
+                       Anchor="L,T" Offset="12,52" Color="28,48,72,255" EffectColor="255,255,255,175" />
+                <GridButton ID="BtnTuneAffinityPrev" Anchor="R,T" Offset="242,46" Size="34,30"
+                            Style="ButtonControl" String="&lt;" />
+                <Box Anchor="R,T" Offset="42,46" Size="196,30" Color="22,32,46,210">
+                    <Label ID="ValTuneAffinity" Anchor="C,C" Style="FontNormal16" Color="240,244,250,255" />
+                </Box>
+                <GridButton ID="BtnTuneAffinityNext" Anchor="R,T" Offset="4,46" Size="34,30"
+                            Style="ButtonControl" String="&gt;" />
+
+                <!-- Row 3: SaveFast CompressionLevel -->
+                <Label ID="LblTuneCompLevel" Style="FontNormal16" FontStyle="Stroke"
+                       Anchor="L,T" Offset="12,92" Color="28,48,72,255" EffectColor="255,255,255,175" />
+                <GridButton ID="BtnTuneCompLevelPrev" Anchor="R,T" Offset="242,86" Size="34,30"
+                            Style="ButtonControl" String="&lt;" />
+                <Box Anchor="R,T" Offset="42,86" Size="196,30" Color="22,32,46,210">
+                    <Label ID="ValTuneCompLevel" Anchor="C,C" Style="FontNormal16" Color="240,244,250,255" />
+                </Box>
+                <GridButton ID="BtnTuneCompLevelNext" Anchor="R,T" Offset="4,86" Size="34,30"
+                            Style="ButtonControl" String="&gt;" />
+
+                <!-- Row 4: FastIO BufferKiB -->
+                <Label ID="LblTuneFastIOBuf" Style="FontNormal16" FontStyle="Stroke"
+                       Anchor="L,T" Offset="12,132" Color="28,48,72,255" EffectColor="255,255,255,175" />
+                <GridButton ID="BtnTuneFastIOBufPrev" Anchor="R,T" Offset="242,126" Size="34,30"
+                            Style="ButtonControl" String="&lt;" />
+                <Box Anchor="R,T" Offset="42,126" Size="196,30" Color="22,32,46,210">
+                    <Label ID="ValTuneFastIOBuf" Anchor="C,C" Style="FontNormal16" Color="240,244,250,255" />
+                </Box>
+                <GridButton ID="BtnTuneFastIOBufNext" Anchor="R,T" Offset="4,126" Size="34,30"
+                            Style="ButtonControl" String="&gt;" />
+
+                <!-- Row 5: SqliteFast CacheSizeKiB -->
+                <Label ID="LblTuneSqliteCache" Style="FontNormal16" FontStyle="Stroke"
+                       Anchor="L,T" Offset="12,172" Color="28,48,72,255" EffectColor="255,255,255,175" />
+                <GridButton ID="BtnTuneSqliteCachePrev" Anchor="R,T" Offset="242,166" Size="34,30"
+                            Style="ButtonControl" String="&lt;" />
+                <Box Anchor="R,T" Offset="42,166" Size="196,30" Color="22,32,46,210">
+                    <Label ID="ValTuneSqliteCache" Anchor="C,C" Style="FontNormal16" Color="240,244,250,255" />
+                </Box>
+                <GridButton ID="BtnTuneSqliteCacheNext" Anchor="R,T" Offset="4,166" Size="34,30"
+                            Style="ButtonControl" String="&gt;" />
+
+                <!-- Row 6: RenderPoolFast TransientPoolChunks -->
+                <Label ID="LblTuneRenderChunks" Style="FontNormal16" FontStyle="Stroke"
+                       Anchor="L,T" Offset="12,212" Color="28,48,72,255" EffectColor="255,255,255,175" />
+                <GridButton ID="BtnTuneRenderChunksPrev" Anchor="R,T" Offset="242,206" Size="34,30"
+                            Style="ButtonControl" String="&lt;" />
+                <Box Anchor="R,T" Offset="42,206" Size="196,30" Color="22,32,46,210">
+                    <Label ID="ValTuneRenderChunks" Anchor="C,C" Style="FontNormal16" Color="240,244,250,255" />
+                </Box>
+                <GridButton ID="BtnTuneRenderChunksNext" Anchor="R,T" Offset="4,206" Size="34,30"
+                            Style="ButtonControl" String="&gt;" />
+
+                <!-- Extra boolean toggles -->
+                <GridButton ID="ChkFastDeflate" Style="CheckBoxControl"
+                            Anchor="L,T" Offset="12,254" Size="364,24" States="8" FontSize="15"
+                            TextOffset="-8,0" String="FastDeflate" />
+                <GridButton ID="ChkStreamReadAhead" Style="CheckBoxControl"
+                            Anchor="L,T" Offset="404,254" Size="364,24" States="8" FontSize="15"
+                            TextOffset="-8,0" String="StreamReadAhead" />
+
+                <Box Anchor="C,T" Offset="0,292" Size="760,1" Color="122,176,232,140" />
+
+                <!-- Quick Presets Row -->
+                <GridButton ID="PresetBtnRecommended" Anchor="C,T" Offset="-260,308" Size="246,34"
+                            Style="ButtonControl" FontSize="15" />
+                <GridButton ID="PresetBtnSafe" Anchor="C,T" Offset="0,308" Size="246,34"
+                            Style="ButtonControl" FontSize="15" />
+                <GridButton ID="PresetBtnDisableAll" Anchor="C,T" Offset="260,308" Size="246,34"
+                            Style="ButtonControl" FontSize="15" />
+            </Container>
+
+            <!-- ============ Persistent Restart Notice & Footer Action Bar ============ -->
+            <Box ID="PerfNoticeBox" Anchor="C,T" Offset="0,480" Size="780,54"
+                 Color="22,32,46,230">
+                <Label ID="PerfNoticeLabel" Anchor="C,C" WrapWidth="756" Align="Center"
+                       Style="FontNormal16" FontStyle="Shadow"
+                       Color="224,234,246,255" />
+            </Box>
+
+            <GridButton ID="BtnSaveConfig" Anchor="C,T" Offset="-210,550" Size="236,41"
+                        Style="ButtonControl" FontSize="17" />
+
+            <GridButton ID="BtnResetConfig" Anchor="C,T" Offset="32,550" Size="216,41"
+                        Style="ButtonRed" FontSize="16" />
+
+            <GridButton ID="BtnCloseConfig" Anchor="C,T" Offset="250,550" Size="180,41"
+                        Style="ButtonControl" FontSize="17" />
+
+        </Grid>
+
+    </Container>
+
+</Context>

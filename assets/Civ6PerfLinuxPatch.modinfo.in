@@ -46,6 +46,8 @@
     <File>Binaries/Win64/Plugins/Civ6PerfLinux.ini</File>
     <File>Binaries/Win64/Plugins/Global/Civ6PerfLinux_Global.dll</File>
     <File>Binaries/Win64/Plugins/GameCore/Civ6PerfLinux_GameCore.dll</File>
+    <File>UI/FrontEnd/FrontEndUI_Civ6PerfConfig.xml</File>
+    <File>UI/FrontEnd/FrontEndUI_Civ6PerfConfig.lua</File>
 @MODINFO_LUA_SQL_FILES@
   </Files>
 </Mod>

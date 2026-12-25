@@ -142,10 +142,15 @@ if(WIN32)
         SOURCES ${GAMECORE_MODULE_SOURCES}
     )
 
-    # Generate modinfo with or without the SQL/Lua layer.
+    # Generate modinfo with or without the SQL/Lua layer (Optimization Config UI is always included).
     if(CIV6_PERF_INCLUDE_LUA_SQL)
         set(MODINFO_FRONTEND_ACTIONS
 "  <FrontEndActions>
+    <ImportFiles id=\"Civ6PerfLinux_ConfigUI_FrontEnd\">
+      <Properties><LoadOrder>20100</LoadOrder></Properties>
+      <File>UI/FrontEnd/FrontEndUI_Civ6PerfConfig.xml</File>
+      <File>UI/FrontEnd/FrontEndUI_Civ6PerfConfig.lua</File>
+    </ImportFiles>
     <ImportFiles id=\"Civ6PerfLinux_LoadScreen_FrontEnd\" criteria=\"Civ6PerfLinux_UpstreamNotInUse\">
       <Properties><LoadOrder>20000</LoadOrder></Properties>
       <File>UI/FrontEnd/LoadSaveMenu_Shared.lua</File>
@@ -176,7 +181,14 @@ if(WIN32)
     <File>UI/FrontEnd/LoadSaveMenu_Shared.lua</File>
     <File>Civ6Performance_LuaFix.lua</File>")
     else()
-        set(MODINFO_FRONTEND_ACTIONS "")
+        set(MODINFO_FRONTEND_ACTIONS
+"  <FrontEndActions>
+    <ImportFiles id=\"Civ6PerfLinux_ConfigUI_FrontEnd\">
+      <Properties><LoadOrder>20100</LoadOrder></Properties>
+      <File>UI/FrontEnd/FrontEndUI_Civ6PerfConfig.xml</File>
+      <File>UI/FrontEnd/FrontEndUI_Civ6PerfConfig.lua</File>
+    </ImportFiles>
+  </FrontEndActions>")
         set(MODINFO_INGAME_ACTIONS "")
         set(MODINFO_LUA_SQL_FILES "")
     endif()

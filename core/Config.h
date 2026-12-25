@@ -125,7 +125,196 @@ public:
         return cfg;
     }
 
+    struct EntryUpdate {
+        std::string section;
+        std::string key;
+        std::string value;
+    };
+
+    // Comment- and layout-preserving INI updater.
+    // Replaces matching [section] / key values in place (preserving inline '; comment' tails),
+    // inserts missing keys at the end of existing sections, and appends brand-new sections.
+    static std::string UpdateText(const std::string& rawText,
+                                  const std::vector<EntryUpdate>& updates) {
+        if (updates.empty()) return rawText;
+
+        // Deduplicate updates (last write wins) while preserving insertion order.
+        std::vector<EntryUpdate> dedup;
+        dedup.reserve(updates.size());
+        for (const auto& u : updates) {
+            const std::string secL = Lower(Trim(u.section));
+            const std::string keyL = Lower(Trim(u.key));
+            if (secL.empty() || keyL.empty()) continue;
+            bool replaced = false;
+            for (auto& existing : dedup) {
+                if (Lower(existing.section) == secL && Lower(existing.key) == keyL) {
+                    existing.value = u.value;
+                    replaced = true;
+                    break;
+                }
+            }
+            if (!replaced) {
+                dedup.push_back(EntryUpdate{Trim(u.section), Trim(u.key), u.value});
+            }
+        }
+        if (dedup.empty()) return rawText;
+
+        std::string text = rawText;
+        if (text.size() >= 3 &&
+            static_cast<unsigned char>(text[0]) == 0xEF &&
+            static_cast<unsigned char>(text[1]) == 0xBB &&
+            static_cast<unsigned char>(text[2]) == 0xBF) {
+            text.erase(0, 3);
+        }
+
+        // Split into lines (stripping trailing \r).
+        std::vector<std::string> lines;
+        size_t pos = 0;
+        while (pos < text.size()) {
+            size_t nl = text.find('\n', pos);
+            const size_t end = (nl == std::string::npos) ? text.size() : nl;
+            std::string line = text.substr(pos, end - pos);
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            lines.push_back(std::move(line));
+            if (nl == std::string::npos) break;
+            pos = nl + 1;
+        }
+
+        std::vector<bool> applied(dedup.size(), false);
+        std::vector<std::string> out;
+        out.reserve(lines.size() + dedup.size() * 2);
+
+        std::string currentSection;
+        auto flushPendingForSection = [&](const std::string& secL) {
+            if (secL.empty()) return;
+            // Insert before trailing blank lines so new keys stay visually inside the section.
+            std::vector<std::string> trailingBlanks;
+            while (!out.empty() && Trim(out.back()).empty()) {
+                trailingBlanks.push_back(std::move(out.back()));
+                out.pop_back();
+            }
+            for (size_t i = 0; i < dedup.size(); ++i) {
+                if (!applied[i] && Lower(dedup[i].section) == secL) {
+                    out.push_back(dedup[i].key + "=" + dedup[i].value);
+                    applied[i] = true;
+                }
+            }
+            for (auto it = trailingBlanks.rbegin(); it != trailingBlanks.rend(); ++it) {
+                out.push_back(std::move(*it));
+            }
+        };
+
+        for (const auto& origLine : lines) {
+            const std::string trimmed = Trim(origLine);
+            if (!trimmed.empty() && trimmed[0] == '[') {
+                const size_t close = trimmed.find(']');
+                if (close != std::string::npos) {
+                    flushPendingForSection(currentSection);
+                    currentSection = Lower(Trim(trimmed.substr(1, close - 1)));
+                    out.push_back(origLine);
+                    continue;
+                }
+            }
+
+            if (!trimmed.empty() && trimmed[0] != ';' && trimmed[0] != '#') {
+                const size_t eq = origLine.find('=');
+                if (eq != std::string::npos) {
+                    const std::string keyL = Lower(Trim(origLine.substr(0, eq)));
+                    int matchIdx = -1;
+                    for (size_t i = 0; i < dedup.size(); ++i) {
+                        if (Lower(dedup[i].section) == currentSection &&
+                            Lower(dedup[i].key) == keyL) {
+                            matchIdx = static_cast<int>(i);
+                            break;
+                        }
+                    }
+                    if (matchIdx >= 0) {
+                        const std::string rhs = origLine.substr(eq + 1);
+                        const size_t sc = rhs.find(';');
+                        std::string commentTail;
+                        if (sc != std::string::npos) {
+                            commentTail = " " + Trim(rhs.substr(sc));
+                        }
+                        const std::string lhs = origLine.substr(0, eq + 1);
+                        out.push_back(lhs + dedup[static_cast<size_t>(matchIdx)].value + commentTail);
+                        applied[static_cast<size_t>(matchIdx)] = true;
+                        continue;
+                    }
+                }
+            }
+
+            out.push_back(origLine);
+        }
+        flushPendingForSection(currentSection);
+
+        // Append any updates targeting sections not yet present in the file.
+        for (size_t i = 0; i < dedup.size(); ++i) {
+            if (applied[i]) continue;
+            const std::string targetSec = dedup[i].section;
+            const std::string targetSecL = Lower(targetSec);
+            if (!out.empty() && !Trim(out.back()).empty()) {
+                out.push_back("");
+            }
+            out.push_back("[" + targetSec + "]");
+            for (size_t j = i; j < dedup.size(); ++j) {
+                if (!applied[j] && Lower(dedup[j].section) == targetSecL) {
+                    out.push_back(dedup[j].key + "=" + dedup[j].value);
+                    applied[j] = true;
+                }
+            }
+        }
+
+        std::string result;
+        result.reserve(text.size() + 256);
+        for (const auto& l : out) {
+            result.append(l);
+            result.push_back('\n');
+        }
+        return result;
+    }
+
 #ifdef _WIN32
+    static bool WriteTextFileAtomic(const std::wstring& path, const std::string& content) {
+        if (path.empty()) return false;
+        const std::wstring tmpPath = path + L".tmp";
+        HANDLE h = CreateFileW(tmpPath.c_str(), GENERIC_WRITE, 0, nullptr,
+                               CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h == INVALID_HANDLE_VALUE) return false;
+        const char* p = content.data();
+        size_t rem = content.size();
+        bool ok = true;
+        while (rem > 0) {
+            const DWORD chunk = static_cast<DWORD>(rem > 65536u ? 65536u : rem);
+            DWORD written = 0;
+            if (!WriteFile(h, p, chunk, &written, nullptr) || written != chunk) {
+                ok = false;
+                break;
+            }
+            p += chunk;
+            rem -= chunk;
+        }
+        if (ok) ok = (FlushFileBuffers(h) != FALSE);
+        CloseHandle(h);
+        if (!ok) {
+            DeleteFileW(tmpPath.c_str());
+            return false;
+        }
+        if (!MoveFileExW(tmpPath.c_str(), path.c_str(),
+                         MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            DeleteFileW(tmpPath.c_str());
+            return false;
+        }
+        return true;
+    }
+
+    static bool WriteUpdatesAtomic(const std::wstring& path,
+                                   const std::vector<EntryUpdate>& updates) {
+        std::string existing;
+        ReadTextFile(path, &existing);  // missing file -> start from empty
+        const std::string updated = UpdateText(existing, updates);
+        return WriteTextFileAtomic(path, updated);
+    }
+
     static bool ReadTextFile(const std::wstring& path, std::string* out) {
         HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
                                OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);

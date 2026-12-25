@@ -42,6 +42,7 @@ struct HostState {
     HookAPI* api = nullptr;
     Logger log;
     Config cfg;
+    std::wstring iniPath;
     HookMux mux;
     ModuleContext ctx{};
     std::vector<std::unique_ptr<IPerfModule>> modules;
@@ -51,6 +52,7 @@ struct HostState {
 
 static std::atomic<HostState*> g_host{nullptr};
 static std::atomic<bool> g_processExiting{false};
+static std::atomic<bool> g_configModifiedSinceBoot{false};
 
 static HostState* EnsureHost() {
     HostState* h = g_host.load(std::memory_order_acquire);
@@ -113,6 +115,250 @@ static void DumpStatus(HostState& h) {
     }
 }
 
+// ---------------- Lua Configuration Bridge (Civ6PerfConfig) ----------------
+// Exposed to every engine lua_State (including FrontEnd / MainMenu) via
+// Civ6DllLoader's RegisterGlobalScript so FrontEndUI_Civ6PerfConfig can read
+// and atomically write Civ6PerfLinux.ini while preserving comments.
+
+static std::string WideToUtf8(const std::wstring& w) {
+    if (w.empty()) return {};
+    const int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), static_cast<int>(w.size()),
+                                      nullptr, 0, nullptr, nullptr);
+    if (n <= 0) return {};
+    std::string out(static_cast<size_t>(n), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w.c_str(), static_cast<int>(w.size()),
+                        &out[0], n, nullptr, nullptr);
+    return out;
+}
+
+static bool ReadLuaStringArg(HookAPI* api, void* L, int idx, std::string& out) {
+    if (!api || !api->LuaType || !api->LuaCheckLString) return false;
+    if (api->LuaType(L, idx) != 4 /*LUA_TSTRING*/) return false;
+    unsigned long long len = 0;
+    const char* s = api->LuaCheckLString(L, idx, &len);
+    if (!s) return false;
+    out.assign(s, static_cast<size_t>(len));
+    return true;
+}
+
+static bool ReadLuaValueAsIniString(HookAPI* api, void* L, int idx, std::string& out) {
+    if (!api || !api->LuaType) return false;
+    const int t = api->LuaType(L, idx);
+    if (t == 4 /*LUA_TSTRING*/) {
+        return ReadLuaStringArg(api, L, idx, out);
+    }
+    if (t == 1 /*LUA_TBOOLEAN*/ && api->LuaToBoolean) {
+        out = api->LuaToBoolean(L, idx) ? "1" : "0";
+        return true;
+    }
+    if (t == 3 /*LUA_TNUMBER*/ && api->LuaToInteger) {
+        char buf[32];
+        snprintf(buf, sizeof(buf), "%d", api->LuaToInteger(L, idx));
+        out = buf;
+        return true;
+    }
+    return false;
+}
+
+static Config LoadCurrentDiskConfig(const HostState& h) {
+    if (h.iniPath.empty()) return h.cfg;
+    Config disk = Config::LoadFile(h.iniPath);
+    return disk.fileFound ? disk : h.cfg;
+}
+
+static int __fastcall lPerfGetVersion(void* L) {
+    HostState* h = g_host.load(std::memory_order_acquire);
+    if (!h || !h->api || !h->api->LuaPushFString) return 0;
+    h->api->LuaPushFString(L, "%s", CIV6PERF_VERSION_STR);
+    return 1;
+}
+
+static int __fastcall lPerfGetIniPath(void* L) {
+    HostState* h = g_host.load(std::memory_order_acquire);
+    if (!h || !h->api || !h->api->LuaPushFString) return 0;
+    const std::string utf8 = WideToUtf8(h->iniPath);
+    h->api->LuaPushFString(L, "%s", utf8.c_str());
+    return 1;
+}
+
+static int __fastcall lPerfNeedsRestart(void* L) {
+    HostState* h = g_host.load(std::memory_order_acquire);
+    if (!h || !h->api || !h->api->LuaPushBoolean) return 0;
+    h->api->LuaPushBoolean(L, g_configModifiedSinceBoot.load(std::memory_order_acquire));
+    return 1;
+}
+
+static int __fastcall lPerfGetBool(void* L) {
+    HostState* h = g_host.load(std::memory_order_acquire);
+    if (!h || !h->api || !h->api->LuaPushBoolean) return 0;
+    std::string sec, key;
+    const bool defVal = (h->api->LuaType && h->api->LuaToBoolean && h->api->LuaType(L, 3) == 1)
+                            ? (h->api->LuaToBoolean(L, 3) != 0)
+                            : false;
+    if (!ReadLuaStringArg(h->api, L, 1, sec) || !ReadLuaStringArg(h->api, L, 2, key)) {
+        h->api->LuaPushBoolean(L, defVal);
+        return 1;
+    }
+    const Config disk = LoadCurrentDiskConfig(*h);
+    h->api->LuaPushBoolean(L, disk.GetBool(sec.c_str(), key.c_str(), defVal));
+    return 1;
+}
+
+static int __fastcall lPerfGetInt(void* L) {
+    HostState* h = g_host.load(std::memory_order_acquire);
+    if (!h || !h->api || !h->api->LuaPushInteger) return 0;
+    std::string sec, key;
+    const int defVal = (h->api->LuaType && h->api->LuaToInteger && h->api->LuaType(L, 3) == 3)
+                           ? h->api->LuaToInteger(L, 3)
+                           : 0;
+    if (!ReadLuaStringArg(h->api, L, 1, sec) || !ReadLuaStringArg(h->api, L, 2, key)) {
+        h->api->LuaPushInteger(L, defVal);
+        return 1;
+    }
+    const Config disk = LoadCurrentDiskConfig(*h);
+    h->api->LuaPushInteger(L, disk.GetInt(sec.c_str(), key.c_str(), defVal));
+    return 1;
+}
+
+static int __fastcall lPerfGetString(void* L) {
+    HostState* h = g_host.load(std::memory_order_acquire);
+    if (!h || !h->api || !h->api->LuaPushFString) return 0;
+    std::string sec, key, defVal;
+    ReadLuaStringArg(h->api, L, 3, defVal);
+    if (!ReadLuaStringArg(h->api, L, 1, sec) || !ReadLuaStringArg(h->api, L, 2, key)) {
+        h->api->LuaPushFString(L, "%s", defVal.c_str());
+        return 1;
+    }
+    const Config disk = LoadCurrentDiskConfig(*h);
+    const std::string val = disk.GetString(sec.c_str(), key.c_str(), defVal);
+    h->api->LuaPushFString(L, "%s", val.c_str());
+    return 1;
+}
+
+static int __fastcall lPerfSetValue(void* L) {
+    HostState* h = g_host.load(std::memory_order_acquire);
+    if (!h || !h->api || !h->api->LuaPushBoolean) return 0;
+    std::string sec, key, val;
+    if (h->iniPath.empty() ||
+        !ReadLuaStringArg(h->api, L, 1, sec) ||
+        !ReadLuaStringArg(h->api, L, 2, key) ||
+        !ReadLuaValueAsIniString(h->api, L, 3, val)) {
+        h->api->LuaPushBoolean(L, false);
+        return 1;
+    }
+    const bool ok = Config::WriteUpdatesAtomic(h->iniPath, {Config::EntryUpdate{sec, key, val}});
+    if (ok) {
+        g_configModifiedSinceBoot.store(true, std::memory_order_release);
+        h->log.FileLine("[ConfigUI] Updated [%s] %s=%s (restart required)",
+                        sec.c_str(), key.c_str(), val.c_str());
+    } else {
+        h->log.Say("[ConfigUI] Failed to write [%s] %s=%s to Civ6PerfLinux.ini",
+                   sec.c_str(), key.c_str(), val.c_str());
+    }
+    h->api->LuaPushBoolean(L, ok);
+    return 1;
+}
+
+static int __fastcall lPerfSetBatch(void* L) {
+    HostState* h = g_host.load(std::memory_order_acquire);
+    if (!h || !h->api || !h->api->LuaPushBoolean) return 0;
+    HookAPI* api = h->api;
+    if (h->iniPath.empty() || !api->LuaType || !api->LuaObjLen || !api->LuaRawGetI ||
+        !api->LuaGetField || !api->LuaPop || api->LuaType(L, 1) != 5 /*LUA_TTABLE*/) {
+        api->LuaPushBoolean(L, false);
+        return 1;
+    }
+
+    const unsigned long long count = api->LuaObjLen(L, 1);
+    std::vector<Config::EntryUpdate> updates;
+    updates.reserve(static_cast<size_t>(count));
+
+    for (unsigned long long i = 1; i <= count; ++i) {
+        api->LuaRawGetI(L, 1, static_cast<int>(i));  // push item table
+        if (api->LuaType(L, -1) == 5 /*LUA_TTABLE*/) {
+            std::string sec, key, val;
+            api->LuaGetField(L, -1, "section");
+            const bool hasSec = ReadLuaStringArg(api, L, -1, sec);
+            api->LuaPop(L, 1);
+
+            api->LuaGetField(L, -1, "key");
+            const bool hasKey = ReadLuaStringArg(api, L, -1, key);
+            api->LuaPop(L, 1);
+
+            api->LuaGetField(L, -1, "value");
+            const bool hasVal = ReadLuaValueAsIniString(api, L, -1, val);
+            api->LuaPop(L, 1);
+
+            if (hasSec && hasKey && hasVal) {
+                updates.push_back(Config::EntryUpdate{std::move(sec), std::move(key), std::move(val)});
+            }
+        }
+        api->LuaPop(L, 1);  // pop item
+    }
+
+    if (updates.empty()) {
+        api->LuaPushBoolean(L, false);
+        return 1;
+    }
+
+    const bool ok = Config::WriteUpdatesAtomic(h->iniPath, updates);
+    if (ok) {
+        g_configModifiedSinceBoot.store(true, std::memory_order_release);
+        h->log.FileLine("[ConfigUI] Saved %zu config update(s) to Civ6PerfLinux.ini (restart required)",
+                        updates.size());
+    } else {
+        h->log.Say("[ConfigUI] Failed to save %zu config update(s) to Civ6PerfLinux.ini",
+                   updates.size());
+    }
+    api->LuaPushBoolean(L, ok);
+    return 1;
+}
+
+static int __fastcall lPerfGetRuntimeStatus(void* L) {
+    HostState* h = g_host.load(std::memory_order_acquire);
+    if (!h || !h->api || !h->api->LuaCreateTable || !h->api->LuaPushFString || !h->api->LuaSetTable) {
+        return 0;
+    }
+    HookAPI* api = h->api;
+    api->LuaCreateTable(L, 0, static_cast<int>(h->states.size()));
+    for (const auto& st : h->states) {
+        if (!st.mod) continue;
+        api->LuaPushFString(L, "%s", st.mod->Name());
+        api->LuaPushFString(L, "%s", StatusName(st.status));
+        api->LuaSetTable(L, -3);
+    }
+    return 1;
+}
+
+static void ExposeConfigLuaGlobals(void* L) {
+    HostState* h = g_host.load(std::memory_order_acquire);
+    if (!L || !h || !h->api || !h->api->LuaNewGlobalTable ||
+        !h->api->LuaPushCFunctionField || !h->api->LuaPop) {
+        return;
+    }
+    HookAPI* api = h->api;
+    api->LuaNewGlobalTable(L, "Civ6PerfConfig", 0, 9);
+    api->LuaPushCFunctionField(L, -1, "GetVersion",
+        reinterpret_cast<void*>(&lPerfGetVersion), "Civ6Perf_GetVersion");
+    api->LuaPushCFunctionField(L, -1, "GetIniPath",
+        reinterpret_cast<void*>(&lPerfGetIniPath), "Civ6Perf_GetIniPath");
+    api->LuaPushCFunctionField(L, -1, "NeedsRestart",
+        reinterpret_cast<void*>(&lPerfNeedsRestart), "Civ6Perf_NeedsRestart");
+    api->LuaPushCFunctionField(L, -1, "GetBool",
+        reinterpret_cast<void*>(&lPerfGetBool), "Civ6Perf_GetBool");
+    api->LuaPushCFunctionField(L, -1, "GetInt",
+        reinterpret_cast<void*>(&lPerfGetInt), "Civ6Perf_GetInt");
+    api->LuaPushCFunctionField(L, -1, "GetString",
+        reinterpret_cast<void*>(&lPerfGetString), "Civ6Perf_GetString");
+    api->LuaPushCFunctionField(L, -1, "SetValue",
+        reinterpret_cast<void*>(&lPerfSetValue), "Civ6Perf_SetValue");
+    api->LuaPushCFunctionField(L, -1, "SetBatch",
+        reinterpret_cast<void*>(&lPerfSetBatch), "Civ6Perf_SetBatch");
+    api->LuaPushCFunctionField(L, -1, "GetRuntimeStatus",
+        reinterpret_cast<void*>(&lPerfGetRuntimeStatus), "Civ6Perf_GetRuntimeStatus");
+    api->LuaPop(L, 1);
+}
+
 }  // namespace
 
 extern "C" __declspec(dllexport) int OnLoad(HookContext* ctx) {
@@ -129,9 +375,15 @@ extern "C" __declspec(dllexport) int OnLoad(HookContext* ctx) {
     }
 
     h.log.Open(ResolveLogPath(), h.api->Log, /*truncate=*/true);
-    const std::wstring iniPath = ResolveConfigPath();
-    h.cfg = iniPath.empty() ? Config{} : Config::LoadFile(iniPath);
+    h.iniPath = ResolveConfigPath();
+    h.cfg = h.iniPath.empty() ? Config{} : Config::LoadFile(h.iniPath);
     h.mux.Init(&MuxInstallHook, &MuxPatch, &MuxUnpatch);
+
+    if (h.api->RegisterGlobalScript) {
+        h.api->RegisterGlobalScript(&ExposeConfigLuaGlobals);
+        h.log.FileLine("[ConfigUI] Registered Civ6PerfConfig Lua API (ini=%ls)",
+                       h.iniPath.empty() ? L"(none)" : h.iniPath.c_str());
+    }
 
     h.ctx = ModuleContext{};
     h.ctx.api = h.api;
