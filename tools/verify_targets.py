@@ -218,7 +218,7 @@ def main() -> int:
         else:
             print(f"PASS: GameCore vs {gc_path.name} ({cnt}/{cnt} prologues/sites/rels match)")
         pcnt, pfail = verify_profiler_probes(pe, REPO_ROOT / "modules/gamecore/profiler/ProfilerTargets.h")
-        if pfail or pcnt != 34:
+        if pfail or pcnt != 44:
             ok = False
             print(f"FAIL: Profiler vs {gc_path.name} ({pcnt} checked): {pfail}")
         else:
