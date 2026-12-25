@@ -137,7 +137,7 @@ struct MemoTable {
     }
 };
 
-// ---- 6 Pure Function Key Definitions ----
+// ---- 10 Pure Function Key Definitions ----
 
 struct ImprovCanBuildKey {
     int32_t improvId;
@@ -294,17 +294,143 @@ struct ScoreWonderKey {
     }
 };
 
+struct CanBuildBuildingKey {
+    uintptr_t buildQueuePtr;
+    int32_t buildingId;
+    int32_t arg5;
+    uint8_t flags3;  // bit0=b1, bit1=b6, bit2=b7
+
+    bool operator==(const CanBuildBuildingKey& o) const noexcept {
+        return buildingId == o.buildingId &&
+               arg5 == o.arg5 &&
+               flags3 == o.flags3 &&
+               buildQueuePtr == o.buildQueuePtr;
+    }
+
+    uint64_t Hash() const noexcept {
+        uint64_t h = Mix64(buildQueuePtr ^
+                           (static_cast<uint64_t>(static_cast<uint32_t>(buildingId)) << 32));
+        return HashCombine(h, static_cast<uint64_t>(static_cast<uint32_t>(arg5)) |
+                                  (static_cast<uint64_t>(flags3) << 32));
+    }
+};
+
+struct ScoreBuildingKey {
+    uintptr_t playerPtr;
+    uintptr_t cityPtr;
+    int32_t buildingId;
+    int32_t weight;
+    int32_t turns;
+    int32_t maxTurns;
+
+    bool operator==(const ScoreBuildingKey& o) const noexcept {
+        return buildingId == o.buildingId &&
+               turns == o.turns &&
+               weight == o.weight &&
+               maxTurns == o.maxTurns &&
+               cityPtr == o.cityPtr &&
+               playerPtr == o.playerPtr;
+    }
+
+    uint64_t Hash() const noexcept {
+        uint64_t h = Mix64(static_cast<uint64_t>(static_cast<uint32_t>(buildingId)) |
+                           (static_cast<uint64_t>(static_cast<uint32_t>(turns)) << 32));
+        h = HashCombine(h, static_cast<uint64_t>(static_cast<uint32_t>(weight)) |
+                               (static_cast<uint64_t>(static_cast<uint32_t>(maxTurns)) << 32));
+        return HashCombine(h, cityPtr ^ playerPtr);
+    }
+};
+
+struct ScoreDistrictBaseKey {
+    uintptr_t playerPtr;
+    uintptr_t cityPtr;
+    int32_t districtId;
+    int32_t weight;
+    int32_t turns;
+    int32_t maxTurns;
+    int32_t plotX;
+    int32_t plotY;
+
+    bool operator==(const ScoreDistrictBaseKey& o) const noexcept {
+        return districtId == o.districtId &&
+               plotX == o.plotX &&
+               plotY == o.plotY &&
+               turns == o.turns &&
+               weight == o.weight &&
+               maxTurns == o.maxTurns &&
+               cityPtr == o.cityPtr &&
+               playerPtr == o.playerPtr;
+    }
+
+    uint64_t Hash() const noexcept {
+        uint64_t h = Mix64(static_cast<uint64_t>(static_cast<uint32_t>(districtId)) |
+                           (static_cast<uint64_t>(static_cast<uint32_t>(plotX)) << 16) |
+                           (static_cast<uint64_t>(static_cast<uint32_t>(plotY)) << 40));
+        h = HashCombine(h, static_cast<uint64_t>(static_cast<uint32_t>(turns)) |
+                               (static_cast<uint64_t>(static_cast<uint32_t>(weight)) << 32));
+        return HashCombine(h, cityPtr ^ playerPtr ^ static_cast<uint64_t>(static_cast<uint32_t>(maxTurns)));
+    }
+};
+
+// City::BuildQueue::CanBuildDistrict (0x0f61c0) reads and writes POD fields strictly
+// within outResults[0x00..0x56). Hashing and comparing all 0x58 input bytes guarantees
+// zero false cache hits even if a caller pre-populates any field in outResults.
+static constexpr size_t kCanBuildDistrictOutBytes = 0x58;
+
+inline uint64_t HashBytes58(const void* ptr) noexcept {
+    uint64_t h = 0xcbf29ce484222325ULL;
+    const uint8_t* p = static_cast<const uint8_t*>(ptr);
+    for (size_t off = 0; off < kCanBuildDistrictOutBytes; off += 8) {
+        uint64_t word = 0;
+        std::memcpy(&word, p + off, sizeof(word));
+        h = HashCombine(h, word);
+    }
+    return h;
+}
+
+struct CanBuildDistrictKey {
+    uintptr_t buildQueuePtr;
+    int32_t districtId;
+    uint8_t flags5;  // bit0=b4, bit1=b5, bit2=b6, bit3=b7, bit4=b8
+    uint64_t inHash;
+    uint8_t inBytes[kCanBuildDistrictOutBytes];
+
+    bool operator==(const CanBuildDistrictKey& o) const noexcept {
+        return districtId == o.districtId &&
+               flags5 == o.flags5 &&
+               inHash == o.inHash &&
+               buildQueuePtr == o.buildQueuePtr &&
+               std::memcmp(inBytes, o.inBytes, kCanBuildDistrictOutBytes) == 0;
+    }
+
+    uint64_t Hash() const noexcept {
+        uint64_t h = Mix64(buildQueuePtr ^
+                           (static_cast<uint64_t>(static_cast<uint32_t>(districtId)) << 32) ^
+                           (static_cast<uint64_t>(flags5) << 56));
+        return HashCombine(h, inHash);
+    }
+};
+
+struct CanBuildDistrictVal {
+    uint8_t ret;
+    uint8_t outBytes[kCanBuildDistrictOutBytes];
+};
+
 // Per-job POD memoization workspace (zero heap allocations, O(1) generation bump reset).
 struct JobCache {
     uint32_t gen;
     uint32_t slotIndex;
 
-    MemoTable<ImprovCanBuildKey, uint8_t, 256>    improvCanBuild;
-    MemoTable<CanHaveDistrictKey, uint8_t, 2048>  canHaveDistrict;
-    MemoTable<GetAdjYieldKey, int32_t, 16384>     adjYield;
-    MemoTable<ScoreItemKey, int32_t, 512>         scoreItem;
-    MemoTable<ScoreImprovYieldKey, int32_t, 512>  scoreImprovYield;
-    MemoTable<ScoreWonderKey, int32_t, 256>       scoreWonder;
+    MemoTable<ImprovCanBuildKey, uint8_t, 256>                 improvCanBuild;
+    MemoTable<CanHaveDistrictKey, uint8_t, 2048>               canHaveDistrict;
+    MemoTable<GetAdjYieldKey, int32_t, 16384>                  adjYield;
+    MemoTable<ScoreItemKey, int32_t, 512>                      scoreItem;
+    MemoTable<ScoreImprovYieldKey, int32_t, 512>               scoreImprovYield;
+    MemoTable<ScoreWonderKey, int32_t, 256>                    scoreWonder;
+    MemoTable<CanBuildBuildingKey, uint8_t, 512>               canBuildBuilding;
+    MemoTable<ScoreBuildingKey, int32_t, 512>                  scoreBuilding;
+    MemoTable<ScoreDistrictBaseKey, int32_t, 256>              scoreDistrictBase;
+    MemoTable<CanBuildDistrictKey, CanBuildDistrictVal, 256>   canBuildDistrict;
 
     void BeginJob() noexcept {
         ++gen;
@@ -315,6 +441,10 @@ struct JobCache {
             scoreItem.ClearGenerations();
             scoreImprovYield.ClearGenerations();
             scoreWonder.ClearGenerations();
+            canBuildBuilding.ClearGenerations();
+            scoreBuilding.ClearGenerations();
+            scoreDistrictBase.ClearGenerations();
+            canBuildDistrict.ClearGenerations();
             gen = 1;
         }
     }
@@ -373,6 +503,10 @@ struct CityEvalStats {
     CacheCounter scoreItem;
     CacheCounter scoreImprovYield;
     CacheCounter scoreWonder;
+    CacheCounter canBuildBuilding;
+    CacheCounter scoreBuilding;
+    CacheCounter scoreDistrictBase;
+    CacheCounter canBuildDistrict;
 };
 
 }  // namespace civ6perf::city_eval_cache

@@ -11,6 +11,10 @@
 //       4) ScoreItem                 (0x531270): plot-independent district unlocks (95%+ hits)
 //       5) ScoreImprovYield          (0x530670): sentinel-hypo BEFORE neighbor scores (90%+ hits)
 //       6) ScoreWonder               (0x52b8e0): sentinel-hypo BEFORE neighbor scores (95%+ hits)
+//       7) CanBuildBuilding          (0x0f86d0): plot-independent building eligibility (97% hits)
+//       8) ScoreBuilding             (0x533170): plot-independent building score (97% hits)
+//       9) ScoreDistrictBase         (0x52a030): plot-independent base district score (97% hits)
+//      10) CanBuildDistrict          (0x0f61c0): plot-independent district eligibility + POD out (97% hits)
 //   - Every cache is strictly scoped to a single CityEvaluationJob::Execute call via Win32
 //     explicit TLS + a lock-free 32-slot static POD pool (zero .tls section, zero atexit
 //     destructors, zero heap allocations, zero cross-job staleness).
@@ -58,6 +62,21 @@ typedef int32_t*(__fastcall* FnScoreWonder)(int32_t* outScore, int32_t buildingI
                                             int32_t maxTurns, void* playerPtr,
                                             void* cityPtr, const int32_t* plotCoord,
                                             const HypoVec* hypos);
+typedef uint8_t(__fastcall* FnCanBuildBuilding)(void* buildQueue, int32_t buildingId,
+                                                uint8_t b1, void* outResults,
+                                                int32_t arg5, uint8_t b6, uint8_t b7);
+typedef int32_t*(__fastcall* FnScoreBuilding)(int32_t* outScore, int32_t buildingId,
+                                              const int32_t* weightPtr, int32_t turns,
+                                              int32_t maxTurns, void* playerPtr,
+                                              void* cityPtr);
+typedef int32_t*(__fastcall* FnScoreDistrictBase)(int32_t* outScore, int32_t districtId,
+                                                  const int32_t* weightPtr, int32_t turns,
+                                                  int32_t maxTurns, void* playerPtr,
+                                                  void* cityPtr, const int32_t* plotCoord);
+typedef uint8_t(__fastcall* FnCanBuildDistrict)(void* buildQueue, int32_t districtId,
+                                                void* outResults, uint8_t b4,
+                                                uint8_t b5, uint8_t b6,
+                                                uint8_t b7, uint8_t b8);
 
 static constexpr const char* kMod = "CityEvalCache";
 
@@ -76,6 +95,10 @@ static FnGetAdjYield        g_origGetAdjYield = nullptr;
 static FnScoreItem          g_origScoreItem = nullptr;
 static FnScoreImprovYield   g_origScoreImprovYield = nullptr;
 static FnScoreWonder        g_origScoreWonder = nullptr;
+static FnCanBuildBuilding   g_origCanBuildBuilding = nullptr;
+static FnScoreBuilding      g_origScoreBuilding = nullptr;
+static FnScoreDistrictBase  g_origScoreDistrictBase = nullptr;
+static FnCanBuildDistrict   g_origCanBuildDistrict = nullptr;
 
 // Trivially destructible global pool & counters (zero atexit destructors).
 static JobCachePool<32> g_pool{};
@@ -391,11 +414,200 @@ static int32_t* __fastcall Detour_ScoreWonder(int32_t* outScore, int32_t buildin
     return ret;
 }
 
+static uint8_t __fastcall Detour_CanBuildBuilding(void* buildQueue, int32_t buildingId,
+                                                  uint8_t b1, void* outResults,
+                                                  int32_t arg5, uint8_t b6, uint8_t b7) {
+    JobCache* c = CurrentJobCache();
+    if (!c) {
+        return g_origCanBuildBuilding(buildQueue, buildingId, b1, outResults, arg5, b6, b7);
+    }
+    if (outResults != nullptr) {
+        g_stats.canBuildBuilding.bypass.fetch_add(1, std::memory_order_relaxed);
+        return g_origCanBuildBuilding(buildQueue, buildingId, b1, outResults, arg5, b6, b7);
+    }
+
+    const uint8_t flags3 = static_cast<uint8_t>(
+        ((b1 != 0) ? 1u : 0u) |
+        ((b6 != 0) ? 2u : 0u) |
+        ((b7 != 0) ? 4u : 0u));
+    const CanBuildBuildingKey key{
+        reinterpret_cast<uintptr_t>(buildQueue),
+        buildingId,
+        arg5,
+        flags3
+    };
+    const uint64_t h = key.Hash();
+    uint8_t cached = 0;
+    if (c->canBuildBuilding.Find(c->gen, key, h, &cached)) {
+        g_stats.canBuildBuilding.hits.fetch_add(1, std::memory_order_relaxed);
+        if (ConsumeVerifyBudget()) {
+            const uint8_t actual = g_origCanBuildBuilding(buildQueue, buildingId, b1, outResults,
+                                                          arg5, b6, b7);
+            if ((actual != 0) != (cached != 0)) {
+                g_stats.canBuildBuilding.mismatches.fetch_add(1, std::memory_order_relaxed);
+                return actual;
+            }
+        }
+        return cached;
+    }
+
+    g_stats.canBuildBuilding.misses.fetch_add(1, std::memory_order_relaxed);
+    const uint8_t res = g_origCanBuildBuilding(buildQueue, buildingId, b1, outResults,
+                                               arg5, b6, b7);
+    c->canBuildBuilding.Insert(c->gen, key, h, res);
+    return res;
+}
+
+static int32_t* __fastcall Detour_ScoreBuilding(int32_t* outScore, int32_t buildingId,
+                                                const int32_t* weightPtr, int32_t turns,
+                                                int32_t maxTurns, void* playerPtr,
+                                                void* cityPtr) {
+    JobCache* c = CurrentJobCache();
+    if (!c || !outScore || !weightPtr) {
+        return g_origScoreBuilding(outScore, buildingId, weightPtr, turns, maxTurns,
+                                   playerPtr, cityPtr);
+    }
+
+    const ScoreBuildingKey key{
+        reinterpret_cast<uintptr_t>(playerPtr),
+        reinterpret_cast<uintptr_t>(cityPtr),
+        buildingId,
+        *weightPtr,
+        turns,
+        maxTurns
+    };
+    const uint64_t h = key.Hash();
+    int32_t cached = 0;
+    if (c->scoreBuilding.Find(c->gen, key, h, &cached)) {
+        g_stats.scoreBuilding.hits.fetch_add(1, std::memory_order_relaxed);
+        if (ConsumeVerifyBudget()) {
+            int32_t actualScore = 0;
+            g_origScoreBuilding(&actualScore, buildingId, weightPtr, turns, maxTurns,
+                                playerPtr, cityPtr);
+            if (actualScore != cached) {
+                g_stats.scoreBuilding.mismatches.fetch_add(1, std::memory_order_relaxed);
+                *outScore = actualScore;
+                return outScore;
+            }
+        }
+        *outScore = cached;
+        return outScore;
+    }
+
+    g_stats.scoreBuilding.misses.fetch_add(1, std::memory_order_relaxed);
+    int32_t* ret = g_origScoreBuilding(outScore, buildingId, weightPtr, turns, maxTurns,
+                                       playerPtr, cityPtr);
+    c->scoreBuilding.Insert(c->gen, key, h, *outScore);
+    return ret;
+}
+
+static int32_t* __fastcall Detour_ScoreDistrictBase(int32_t* outScore, int32_t districtId,
+                                                    const int32_t* weightPtr, int32_t turns,
+                                                    int32_t maxTurns, void* playerPtr,
+                                                    void* cityPtr, const int32_t* plotCoord) {
+    JobCache* c = CurrentJobCache();
+    if (!c || !outScore || !weightPtr || !plotCoord) {
+        return g_origScoreDistrictBase(outScore, districtId, weightPtr, turns, maxTurns,
+                                       playerPtr, cityPtr, plotCoord);
+    }
+
+    const ScoreDistrictBaseKey key{
+        reinterpret_cast<uintptr_t>(playerPtr),
+        reinterpret_cast<uintptr_t>(cityPtr),
+        districtId,
+        *weightPtr,
+        turns,
+        maxTurns,
+        plotCoord[0],
+        plotCoord[1]
+    };
+    const uint64_t h = key.Hash();
+    int32_t cached = 0;
+    if (c->scoreDistrictBase.Find(c->gen, key, h, &cached)) {
+        g_stats.scoreDistrictBase.hits.fetch_add(1, std::memory_order_relaxed);
+        if (ConsumeVerifyBudget()) {
+            int32_t actualScore = 0;
+            g_origScoreDistrictBase(&actualScore, districtId, weightPtr, turns, maxTurns,
+                                    playerPtr, cityPtr, plotCoord);
+            if (actualScore != cached) {
+                g_stats.scoreDistrictBase.mismatches.fetch_add(1, std::memory_order_relaxed);
+                *outScore = actualScore;
+                return outScore;
+            }
+        }
+        *outScore = cached;
+        return outScore;
+    }
+
+    g_stats.scoreDistrictBase.misses.fetch_add(1, std::memory_order_relaxed);
+    int32_t* ret = g_origScoreDistrictBase(outScore, districtId, weightPtr, turns, maxTurns,
+                                           playerPtr, cityPtr, plotCoord);
+    c->scoreDistrictBase.Insert(c->gen, key, h, *outScore);
+    return ret;
+}
+
+static uint8_t __fastcall Detour_CanBuildDistrict(void* buildQueue, int32_t districtId,
+                                                  void* outResults, uint8_t b4,
+                                                  uint8_t b5, uint8_t b6,
+                                                  uint8_t b7, uint8_t b8) {
+    JobCache* c = CurrentJobCache();
+    if (!c) {
+        return g_origCanBuildDistrict(buildQueue, districtId, outResults, b4, b5, b6, b7, b8);
+    }
+    if (!outResults) {
+        g_stats.canBuildDistrict.bypass.fetch_add(1, std::memory_order_relaxed);
+        return g_origCanBuildDistrict(buildQueue, districtId, outResults, b4, b5, b6, b7, b8);
+    }
+
+    const uint8_t flags5 = static_cast<uint8_t>(
+        ((b4 != 0) ? 1u : 0u) |
+        ((b5 != 0) ? 2u : 0u) |
+        ((b6 != 0) ? 4u : 0u) |
+        ((b7 != 0) ? 8u : 0u) |
+        ((b8 != 0) ? 16u : 0u));
+
+    CanBuildDistrictKey key{};
+    key.buildQueuePtr = reinterpret_cast<uintptr_t>(buildQueue);
+    key.districtId = districtId;
+    key.flags5 = flags5;
+    std::memcpy(key.inBytes, outResults, kCanBuildDistrictOutBytes);
+    key.inHash = HashBytes58(key.inBytes);
+    const uint64_t h = key.Hash();
+
+    CanBuildDistrictVal cached{};
+    if (c->canBuildDistrict.Find(c->gen, key, h, &cached)) {
+        g_stats.canBuildDistrict.hits.fetch_add(1, std::memory_order_relaxed);
+        if (ConsumeVerifyBudget()) {
+            uint8_t actualOut[kCanBuildDistrictOutBytes];
+            std::memcpy(actualOut, key.inBytes, kCanBuildDistrictOutBytes);
+            const uint8_t actualRet = g_origCanBuildDistrict(
+                buildQueue, districtId, actualOut, b4, b5, b6, b7, b8);
+            if ((actualRet != 0) != (cached.ret != 0) ||
+                std::memcmp(actualOut, cached.outBytes, kCanBuildDistrictOutBytes) != 0) {
+                g_stats.canBuildDistrict.mismatches.fetch_add(1, std::memory_order_relaxed);
+                std::memcpy(outResults, actualOut, kCanBuildDistrictOutBytes);
+                return actualRet;
+            }
+        }
+        std::memcpy(outResults, cached.outBytes, kCanBuildDistrictOutBytes);
+        return cached.ret;
+    }
+
+    g_stats.canBuildDistrict.misses.fetch_add(1, std::memory_order_relaxed);
+    const uint8_t res = g_origCanBuildDistrict(buildQueue, districtId, outResults,
+                                               b4, b5, b6, b7, b8);
+    CanBuildDistrictVal val{};
+    val.ret = res;
+    std::memcpy(val.outBytes, outResults, kCanBuildDistrictOutBytes);
+    c->canBuildDistrict.Insert(c->gen, key, h, val);
+    return res;
+}
+
 class CityEvalCacheModule final : public IPerfModule {
 public:
     const char* Name() const override { return kMod; }
     const char* Description() const override {
-        return "Lock-free per-job memoization for AI::CityEvaluationJob::Execute (6 pure queries)";
+        return "Lock-free per-job memoization for AI::CityEvaluationJob::Execute (10 pure queries)";
     }
     ModuleDomain Domain() const override { return ModuleDomain::GameCore; }
     int Priority() const override { return 35; }  // Runs before opt-in Profiler (Priority 95).
@@ -426,6 +638,10 @@ public:
         ok &= VerifyPrologue(ctx.image, kP_CE_ScoreItem, &f);
         ok &= VerifyPrologue(ctx.image, kP_CE_ScoreImprovYield, &f);
         ok &= VerifyPrologue(ctx.image, kP_CE_ScoreWonder, &f);
+        ok &= VerifyPrologue(ctx.image, kP_CE_CanBuildBuilding, &f);
+        ok &= VerifyPrologue(ctx.image, kP_CE_ScoreBuilding, &f);
+        ok &= VerifyPrologue(ctx.image, kP_CE_ScoreDistrictBase, &f);
+        ok &= VerifyPrologue(ctx.image, kP_CE_CanBuildDistrict, &f);
         if (!ok) {
             failReason = "CityEvalCache:" + f;
         }
@@ -489,6 +705,30 @@ public:
                 reinterpret_cast<void**>(&g_origScoreWonder), kMod, &reason)) {
             ++hooked;
         }
+        if (ctx.mux->InstallExclusive(
+                ctx.image.MutPtr(kPrologues[kP_CE_CanBuildBuilding].rva),
+                reinterpret_cast<void*>(&Detour_CanBuildBuilding),
+                reinterpret_cast<void**>(&g_origCanBuildBuilding), kMod, &reason)) {
+            ++hooked;
+        }
+        if (ctx.mux->InstallExclusive(
+                ctx.image.MutPtr(kPrologues[kP_CE_ScoreBuilding].rva),
+                reinterpret_cast<void*>(&Detour_ScoreBuilding),
+                reinterpret_cast<void**>(&g_origScoreBuilding), kMod, &reason)) {
+            ++hooked;
+        }
+        if (ctx.mux->InstallExclusive(
+                ctx.image.MutPtr(kPrologues[kP_CE_ScoreDistrictBase].rva),
+                reinterpret_cast<void*>(&Detour_ScoreDistrictBase),
+                reinterpret_cast<void**>(&g_origScoreDistrictBase), kMod, &reason)) {
+            ++hooked;
+        }
+        if (ctx.mux->InstallExclusive(
+                ctx.image.MutPtr(kPrologues[kP_CE_CanBuildDistrict].rva),
+                reinterpret_cast<void*>(&Detour_CanBuildDistrict),
+                reinterpret_cast<void**>(&g_origCanBuildDistrict), kMod, &reason)) {
+            ++hooked;
+        }
 
         if (hooked == 0) {
             TlsFree(g_tlsIndex);
@@ -500,7 +740,7 @@ public:
         g_active.store(true, std::memory_order_release);
 
         char buf[96];
-        snprintf(buf, sizeof buf, "active (%d/6 caches, Verify=%d)", hooked, g_cfgVerify);
+        snprintf(buf, sizeof buf, "active (%d/10 caches, Verify=%d)", hooked, g_cfgVerify);
         detail = buf;
         return ModuleStatus::Active;
     }
@@ -542,6 +782,10 @@ public:
         logOne("ScoreItem",        g_stats.scoreItem);
         logOne("ScoreImprovYield", g_stats.scoreImprovYield);
         logOne("ScoreWonder",      g_stats.scoreWonder);
+        logOne("CanBuildBuilding", g_stats.canBuildBuilding);
+        logOne("ScoreBuilding",    g_stats.scoreBuilding);
+        logOne("ScoreDistBase",    g_stats.scoreDistrictBase);
+        logOne("CanBuildDistrict", g_stats.canBuildDistrict);
     }
 };
 
