@@ -29,19 +29,41 @@ int main() {
     choices[2] = 0; votes[2] = 1;   // CORRUPT: votes > 0 but choice == 0
     choices[3] = 99; votes[3] = 4;  // CORRUPT: votes > 0 but choice == 99
     choices[4] = 0; votes[4] = 0;   // unset, 0 votes (normal)
+    choices[5] = 1; votes[5] = -2;  // CORRUPT: negative votes
 
-    const uint32_t fixed = SanitizeResolutionVotes(res);
-    CHECK(fixed == 2u, "must sanitize exactly 2 invalid vote entries");
+    uint32_t validVotes = 0;
+    const uint32_t fixed = SanitizeResolutionVotes(res, &validVotes);
+    CHECK(fixed == 3u, "must sanitize exactly 3 invalid/negative vote entries");
+    CHECK(validVotes == 5u, "validVotes must equal 2 + 3");
     CHECK(choices[0] == 1 && votes[0] == 2, "valid Option A untouched");
     CHECK(choices[1] == 2 && votes[1] == 3, "valid Option B untouched");
     CHECK(choices[2] == 0 && votes[2] == 0, "corrupt entry 2 cleared");
     CHECK(choices[3] == 0 && votes[3] == 0, "corrupt entry 3 cleared");
+    CHECK(choices[5] == 0 && votes[5] == 0, "negative vote entry 5 cleared");
+
+    // 1b. ShouldAbortCalcWinningPlayer: null target OR (0 valid votes && 0 alive majors).
+    int dummyTarget = 0;
+    *reinterpret_cast<void**>(res + kOffResTargetPtr) = nullptr;
+    *winPlayer = 7;
+    CHECK(ShouldAbortCalcWinningPlayer(res, 5u, 4u), "null m_pTarget must abort");
+    CHECK(*winPlayer == -1, "abort must set winningPlayer = -1");
+
+    *reinterpret_cast<void**>(res + kOffResTargetPtr) = &dummyTarget;
+    *winPlayer = 7;
+    CHECK(ShouldAbortCalcWinningPlayer(res, 0u, 0u), "0 votes & 0 alive majors must abort");
+    CHECK(*winPlayer == -1, "0-voter abort must set winningPlayer = -1");
+
+    *winPlayer = 7;
+    CHECK(!ShouldAbortCalcWinningPlayer(res, 0u, 2u), "0 votes with alive majors must allow vanilla default-voting");
+    CHECK(!ShouldAbortCalcWinningPlayer(res, 5u, 0u), "non-zero votes with valid target must pass through");
 
     // 2. ShouldSkipApplyResolution.
     *winPlayer = 0;
     CHECK(!ShouldSkipApplyResolution(res), "valid winningPlayer=0 must NOT skip");
     *winPlayer = -1;
     CHECK(ShouldSkipApplyResolution(res), "winningPlayer=-1 must skip");
+    *winPlayer = 64;
+    CHECK(ShouldSkipApplyResolution(res), "out-of-range winningPlayer=64 must skip");
 
     // 3. GuardGovSetDefault.
     alignas(16) uint8_t govTarget[kOffGovTargets + kMaxPlayers * kGovTargetStride]{};

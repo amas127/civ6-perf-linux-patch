@@ -28,8 +28,10 @@ using namespace civ6perf::gamecore;
 typedef int32_t(__fastcall* FnCalcWinningPlayer)(void* res);
 typedef void(__fastcall* FnApplyResolution)(void* mgr, void* res);
 typedef void(__fastcall* FnGovSetDefault)(void* targetObj, int32_t playerId);
+typedef void*(__fastcall* FnGetPlayerMgr)();
 
 static constexpr const char* kMod = "WorldCongressFix";
+static constexpr uintptr_t kRvaGetPlayerMgr = 0x305dc0;
 
 static Logger* g_log = nullptr;
 static bool g_cfgEnable = true;
@@ -38,16 +40,33 @@ static std::atomic<bool> g_active{false};
 static FnCalcWinningPlayer g_origCalcWin = nullptr;
 static FnApplyResolution   g_origApplyRes = nullptr;
 static FnGovSetDefault     g_origGovSetDefault = nullptr;
+static FnGetPlayerMgr      g_getPlayerMgr = nullptr;
 
 static std::atomic<uint64_t> g_sanitizedVotes{0};
+static std::atomic<uint64_t> g_abortedCalcWin{0};
 static std::atomic<uint64_t> g_skippedApply{0};
 static std::atomic<uint64_t> g_guardedGovDefault{0};
 
+static size_t GetAliveMajorCount() noexcept {
+    if (!g_getPlayerMgr) return 1;  // fail-open (never abort if helper unavailable)
+    const auto* mgr = static_cast<const uint8_t*>(g_getPlayerMgr());
+    if (!mgr) return 0;
+    const auto* begin = *reinterpret_cast<const int32_t* const*>(mgr + kOffPmAliveBegin);
+    const auto* end   = *reinterpret_cast<const int32_t* const*>(mgr + kOffPmAliveEnd);
+    return (begin && end && end > begin) ? static_cast<size_t>(end - begin) : 0u;
+}
+
 static int32_t __fastcall Detour_CalcWinningPlayer(void* res) {
     if (g_active.load(std::memory_order_relaxed)) {
-        const uint32_t fixed = SanitizeResolutionVotes(res);
+        uint32_t validVotes = 0;
+        const uint32_t fixed = SanitizeResolutionVotes(res, &validVotes);
         if (fixed > 0) {
             g_sanitizedVotes.fetch_add(fixed, std::memory_order_relaxed);
+        }
+        const size_t aliveMajors = (validVotes == 0u) ? GetAliveMajorCount() : 1u;
+        if (ShouldAbortCalcWinningPlayer(res, validVotes, aliveMajors)) {
+            g_abortedCalcWin.fetch_add(1, std::memory_order_relaxed);
+            return -1;
         }
     }
     return g_origCalcWin(res);
@@ -96,6 +115,7 @@ public:
         ok &= VerifyPrologue(ctx.image, kP_WC_CalcWinningPlayer, &f);
         ok &= VerifyPrologue(ctx.image, kP_WC_ApplyResolution, &f);
         ok &= VerifyPrologue(ctx.image, kP_WC_GovSetDefault, &f);
+        ok &= VerifyRel(ctx.image, "WC_CalcWinGetPlayerMgr", &f);
         if (!ok) {
             failReason = "WorldCongressFix:" + f;
         }
@@ -104,7 +124,9 @@ public:
 
     ModuleStatus Install(ModuleContext& ctx, std::string& detail) override {
         g_log = ctx.log;
+        g_getPlayerMgr = reinterpret_cast<FnGetPlayerMgr>(ctx.image.MutPtr(kRvaGetPlayerMgr));
         g_sanitizedVotes.store(0, std::memory_order_relaxed);
+        g_abortedCalcWin.store(0, std::memory_order_relaxed);
         g_skippedApply.store(0, std::memory_order_relaxed);
         g_guardedGovDefault.store(0, std::memory_order_relaxed);
 
@@ -144,11 +166,14 @@ public:
     void Shutdown(ModuleContext& /*ctx*/) override {
         g_active.store(false, std::memory_order_release);
         const uint64_t sv = g_sanitizedVotes.load(std::memory_order_relaxed);
+        const uint64_t ac = g_abortedCalcWin.load(std::memory_order_relaxed);
         const uint64_t sa = g_skippedApply.load(std::memory_order_relaxed);
         const uint64_t gg = g_guardedGovDefault.load(std::memory_order_relaxed);
-        if (g_log && (sv > 0 || sa > 0 || gg > 0)) {
-            g_log->ModuleSay(kMod, "prevented crash edge cases: sanitizedVotes=%llu skippedApply=%llu guardedGovDefault=%llu",
+        if (g_log && (sv > 0 || ac > 0 || sa > 0 || gg > 0)) {
+            g_log->ModuleSay(kMod,
+                             "prevented crash edge cases: sanitizedVotes=%llu abortedCalcWin=%llu skippedApply=%llu guardedDefault=%llu",
                              static_cast<unsigned long long>(sv),
+                             static_cast<unsigned long long>(ac),
                              static_cast<unsigned long long>(sa),
                              static_cast<unsigned long long>(gg));
         }

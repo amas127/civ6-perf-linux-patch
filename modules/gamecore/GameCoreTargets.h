@@ -221,7 +221,8 @@
     R(IT_VtValidAdjRes, 0x25ba82, 1, 5, 0x25d8b0) \
     R(IT_VfGetFeatures, 0x25dc11, 1, 5, 0x7d0ae0) \
     R(IT_VfGetValidFeatures, 0x25dc61, 1, 5, 0x7d0f80) \
-    R(CI_LoyaltyVtableTarget, 0x111ed9, 3, 7, 0x9c90b8)
+    R(CI_LoyaltyVtableTarget, 0x111ed9, 3, 7, 0x9c90b8) \
+    R(WC_CalcWinGetPlayerMgr, 0x3c583f, 1, 5, 0x305dc0)
 
 namespace civ6perf::gamecore {
 
