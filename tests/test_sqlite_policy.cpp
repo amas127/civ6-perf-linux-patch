@@ -53,17 +53,18 @@ static void TestPragmaPlans() {
         assert(PlanContains(p, "PRAGMA cache_size = -32768;"));
     }
 
-    // 2. Writable DebugGameplay.sqlite dump: all 4 PRAGMAs
+    // 2. Writable DebugGameplay.sqlite dump: all 5 PRAGMAs (incl. locking_mode = EXCLUSIVE)
     {
         PragmaPlan p;
         BuildPragmaPlan("C:\\Cache\\DebugGameplay.sqlite", kSqliteOpenReadWrite | 4, opts, p);
         assert(p.kind == DbKind::DebugCacheDump);
         assert(p.writable);
-        assert(p.count == 4);
+        assert(p.count == 5);
         assert(PlanContains(p, "PRAGMA temp_store = MEMORY;"));
         assert(PlanContains(p, "PRAGMA cache_size = -32768;"));
         assert(PlanContains(p, "PRAGMA synchronous = OFF;"));
         assert(PlanContains(p, "PRAGMA journal_mode = MEMORY;"));
+        assert(PlanContains(p, "PRAGMA locking_mode = EXCLUSIVE;"));
     }
 
     // 3. Read-only DebugGameplay.sqlite: MUST NOT emit write-only PRAGMAs; gets read-only mmap_size
@@ -99,6 +100,7 @@ static void TestPragmaPlans() {
         assert(PlanContains(p, "PRAGMA cache_size = -32768;"));
         assert(PlanContains(p, "PRAGMA synchronous = NORMAL;"));
         assert(!PlanContains(p, "PRAGMA journal_mode = MEMORY;"));
+        assert(!PlanContains(p, "PRAGMA locking_mode = EXCLUSIVE;"));
     }
 
     // 5. Read-only PersistentDisk (Mods.sqlite opened RO): NO synchronous PRAGMA, gets read-only mmap_size

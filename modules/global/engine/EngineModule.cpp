@@ -135,7 +135,7 @@ public:
             }
         }
 
-        // 2. Detect hybrid CPU & verify TBB worker if requested.
+        // 2. Detect hybrid CPU & verify TBB worker if pinning OR AllocatorFast threadpool hint is needed.
         g_pCoreMask = 0;
         g_pCoreCount = 0;
         g_eCoreCount = 0;
@@ -145,12 +145,13 @@ public:
             if (GetProcessAffinityMask(GetCurrentProcess(), &procMask, &sysMask)) {
                 g_pCoreMask = DetectHybridPCoreMask(static_cast<uint64_t>(procMask), &g_pCoreCount, &g_eCoreCount);
             }
-            if (g_pCoreMask != 0) {
-                const uint8_t* tbbAddr = ctx.image.Ptr(tg_->tbbWorkerRva, sizeof(kTbbWorkerPrologue));
-                tbbVerified_ = tbbAddr && PrologueUsable(tbbAddr, kTbbWorkerPrologue, sizeof(kTbbWorkerPrologue));
-                if (!tbbVerified_) {
-                    failReason += (failReason.empty() ? "" : ", ") + std::string("TbbWorker prologue");
-                }
+        }
+        wantTbbHint_ = civ6perf::allocator_fast::IsAllocatorFastActive();
+        if (g_pCoreMask != 0 || wantTbbHint_) {
+            const uint8_t* tbbAddr = ctx.image.Ptr(tg_->tbbWorkerRva, sizeof(kTbbWorkerPrologue));
+            tbbVerified_ = tbbAddr && PrologueUsable(tbbAddr, kTbbWorkerPrologue, sizeof(kTbbWorkerPrologue));
+            if (!tbbVerified_ && g_pCoreMask != 0) {
+                failReason += (failReason.empty() ? "" : ", ") + std::string("TbbWorker prologue");
             }
         }
 
@@ -169,7 +170,7 @@ public:
                 reinterpret_cast<void*>(&Detour_EosTick),
                 reinterpret_cast<void**>(&g_origEosTick), kMod, &reason);
         }
-        if (tbbVerified_ && g_pCoreMask != 0) {
+        if (tbbVerified_ && (g_pCoreMask != 0 || wantTbbHint_)) {
             tbbHooked = ctx.mux->InstallExclusive(
                 ctx.image.MutPtr(tg_->tbbWorkerRva),
                 reinterpret_cast<void*>(&Detour_TbbWorker),
@@ -217,6 +218,7 @@ private:
     bool eosVerified_ = false;
     bool tbbVerified_ = false;
     bool wantTbbPin_ = false;
+    bool wantTbbHint_ = false;
 };
 
 REGISTER_GLOBAL_PERF_MODULE(EngineModule);

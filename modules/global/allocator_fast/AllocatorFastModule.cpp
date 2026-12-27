@@ -28,6 +28,11 @@
 #include <cstdio>
 #include <string>
 
+extern "C" {
+bool civ6perf_mi_try_free(void* p) noexcept;
+bool civ6perf_mi_try_usable_size(const void* p, size_t* out_size) noexcept;
+}
+
 namespace civ6perf::allocator_fast {
 
 namespace {
@@ -89,17 +94,16 @@ static void* __cdecl Detour_Realloc(void* p, size_t sz) {
 
 static void __cdecl Detour_Free(void* p) {
     if (!p) return;
-    if (__builtin_expect(mi_any_heap_contains(p), 1)) {
-        mi_free(p);
-    } else {
+    if (__builtin_expect(!civ6perf_mi_try_free(p), 0)) {
         g_origFree(p);
     }
 }
 
 static size_t __cdecl Detour_Msize(void* p) {
     if (!p) return 0;
-    if (__builtin_expect(mi_any_heap_contains(p), 1)) {
-        return mi_usable_size(p);
+    size_t sz = 0;
+    if (__builtin_expect(civ6perf_mi_try_usable_size(p, &sz), 1)) {
+        return sz;
     }
     return g_origMsize(p);
 }
@@ -121,17 +125,16 @@ static void* __cdecl Detour_AlignedRealloc(void* p, size_t sz, size_t align) {
 
 static void __cdecl Detour_AlignedFree(void* p) {
     if (!p) return;
-    if (__builtin_expect(mi_any_heap_contains(p), 1)) {
-        mi_free(p);
-    } else {
+    if (__builtin_expect(!civ6perf_mi_try_free(p), 0)) {
         g_origAlignedFree(p);
     }
 }
 
 static size_t __cdecl Detour_AlignedMsize(void* p, size_t align, size_t offset) {
     if (!p) return 0;
-    if (__builtin_expect(mi_any_heap_contains(p), 1)) {
-        return mi_usable_size(p);
+    size_t sz = 0;
+    if (__builtin_expect(civ6perf_mi_try_usable_size(p, &sz), 1)) {
+        return sz;
     }
     return g_origAlignedMsize(p, align, offset);
 }
@@ -275,9 +278,13 @@ REGISTER_GLOBAL_PERF_MODULE(AllocatorFastModule);
 
 }  // namespace
 
+bool IsAllocatorFastActive() noexcept {
+    return g_allocActive.load(std::memory_order_relaxed) &&
+           g_miWarmedUp.load(std::memory_order_relaxed);
+}
+
 void NotifyThreadpoolWorker() noexcept {
-    if (g_allocActive.load(std::memory_order_relaxed) &&
-        g_miWarmedUp.load(std::memory_order_relaxed)) {
+    if (IsAllocatorFastActive()) {
         mi_thread_set_in_threadpool();
     }
 }

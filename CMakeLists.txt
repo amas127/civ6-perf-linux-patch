@@ -106,12 +106,15 @@ if(WIN32)
         target_link_libraries(${target_name} PRIVATE kernel32 user32 ${ARG_LIBRARIES})
     endfunction()
 
-    # ---- Static mimalloc v3.7.3 (single-TU amalgamated static.c, portable SSE4.2 baseline) ----
+    # ---- Static mimalloc v3.7.3 (single-TU bridge over untouched submodule, portable SSE4.2 baseline) ----
     add_library(mimalloc_static STATIC
-        third_party/mimalloc/src/static.c
+        modules/global/allocator_fast/MimallocFastBridge.c
     )
     target_include_directories(mimalloc_static PUBLIC
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/mimalloc/include"
+    )
+    target_include_directories(mimalloc_static PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/mimalloc/src"
     )
     target_compile_definitions(mimalloc_static PRIVATE
         MI_STATIC_LIB=1

@@ -5,6 +5,7 @@
 
 namespace civ6perf::allocator_fast {
 
+bool IsAllocatorFastActive() noexcept;
 void NotifyThreadpoolWorker() noexcept;
 
 }  // namespace civ6perf::allocator_fast

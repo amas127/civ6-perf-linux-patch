@@ -34,7 +34,7 @@ struct TuningOptions {
 };
 
 struct PragmaPlan {
-    static constexpr size_t kMaxPragmas = 5;
+    static constexpr size_t kMaxPragmas = 6;
     DbKind kind = DbKind::PersistentDisk;
     bool writable = false;
     size_t count = 0;
@@ -164,6 +164,7 @@ inline void BuildPragmaPlan(const char* path, int sqliteFlags, const TuningOptio
     if (out.kind == DbKind::DebugCacheDump && out.writable && opts.fastDebugDumps) {
         out.Push("PRAGMA synchronous = OFF;");
         out.Push("PRAGMA journal_mode = MEMORY;");
+        out.Push("PRAGMA locking_mode = EXCLUSIVE;");
     } else if (out.kind == DbKind::PersistentDisk && out.writable && opts.normalSyncPersistent) {
         // Keep journal_mode unchanged on persistent DBs to avoid -wal/-shm compatibility hazards
         // with read-only opens or external single-file copies.
