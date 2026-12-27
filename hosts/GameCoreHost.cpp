@@ -23,7 +23,7 @@
 #include <vector>
 
 #ifndef CIV6PERF_VERSION_STR
-#define CIV6PERF_VERSION_STR "0.1.0"
+#define CIV6PERF_VERSION_STR "0.2.0"
 #endif
 
 namespace {
@@ -194,6 +194,18 @@ extern "C" __declspec(dllexport) int OnLoad(HookContext* ctx) {
     }
 
     DumpStatus(h);
+    if (h.api && h.api->BroadcastMessage) {
+        std::string payload;
+        payload.reserve(h.states.size() * 32);
+        for (const auto& st : h.states) {
+            if (!st.mod) continue;
+            payload += st.mod->Name();
+            payload.push_back('=');
+            payload += StatusName(st.status);
+            payload.push_back('\n');
+        }
+        h.api->BroadcastMessage("civ6perf_gc_status", payload.data(), payload.size());
+    }
     return (activeCount > 0 || enabledCount == 0) ? 1 : 0;
 }
 

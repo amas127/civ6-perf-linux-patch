@@ -370,6 +370,14 @@ local kCheckSpecs = {
       en = "TradePathFast — Flat Trade PF Cache", zh = "TradePathFast — 商路寻路扁平缓存",
       tipEn = "Direct-indexed flat edge arrays and per-batch memoization for Trade::Pathfinder callbacks.",
       tipZh = "直接索引扁平边表缓存，大幅加速每回合商路缓存与 AI 商路寻路。" },
+    { id = "ChkCoreLookupFast", section = "CoreLookupFast", key = "Enable", def = true, safe = true,
+      en = "CoreLookupFast — O(1) Flood/Tech/Cfg", zh = "CoreLookupFast — O(1) 科技/洪水/配置",
+      tipEn = "O(1) CoastalLowland IsFlooded index, O(1) TechNode lookup, fast-false HasTech, and per-turn PlayerConfig ID cache.",
+      tipZh = "O(1) 沿海低地洪水索引、O(1) 科技/市政节点查找、HasTech 快速短路与玩家配置缓存。" },
+    { id = "ChkWorldCongressFix", section = "WorldCongressFix", key = "Enable", def = true, safe = true,
+      en = "WorldCongressFix — Congress CTD Guard", zh = "WorldCongressFix — 世界议会崩溃修复",
+      tipEn = "Guards vanilla Gathering Storm World Congress null/empty-vector crash paths (zero overhead on valid votes).",
+      tipZh = "防护风云变幻世界议会空目标/无效投票空指针崩溃，不影响正常议案逻辑。" },
 
     -- Diagnostics & secondary booleans
     { id = "ChkProfiler", section = "Profiler", key = "Enable", def = false, devDef = true, safe = false, labelKey = "CHK_PROFILER",

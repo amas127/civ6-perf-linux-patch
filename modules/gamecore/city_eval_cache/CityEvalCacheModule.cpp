@@ -82,6 +82,9 @@ typedef int32_t(__fastcall* FnGetPlotDistance)(void* map, int32_t x1, int32_t y1
 typedef void*(__fastcall* FnGetCityAt)(const int32_t* coord);
 typedef void*(__fastcall* FnGetPlotByCoord)(void* map, const int32_t* coord);
 typedef void(__fastcall* FnStdFuncDelete)(void* impl, uint8_t dealloc);
+typedef int32_t*(__fastcall* FnYieldBonus)(void* grandStrat, int32_t* outVal, int32_t yieldType);
+typedef int32_t(__fastcall* FnGetDistProdCost)(void* buildQueue, int32_t districtType, int32_t flag);
+typedef int32_t(__fastcall* FnGetHousing)(void* cityGrowth);
 
 static constexpr const char* kMod = "CityEvalCache";
 
@@ -118,6 +121,9 @@ static FnSettleLambda       g_settleLambda = nullptr;
 static FnGetPlotDistance    g_getPlotDistance = nullptr;
 static FnGetCityAt          g_getCityAt = nullptr;
 static FnGetPlotByCoord     g_getPlotByCoord = nullptr;
+static FnYieldBonus         g_origYieldBonus = nullptr;
+static FnGetDistProdCost    g_origGetDistProdCost = nullptr;
+static FnGetHousing         g_origGetHousing = nullptr;
 static const void*          g_loyaltyVtable = nullptr;
 static const void*          g_settleVtable = nullptr;
 static const uint8_t* const* g_gameParamsGlobal = nullptr;
@@ -205,6 +211,9 @@ static void __fastcall Detour_CityEvaluationJobExecute(void* job, uint32_t arg2)
     g_stats.plotGetYield.Merge(slot->cntPlotGetYield);
     g_stats.hasDistrict.Merge(slot->cntHasDistrict);
     g_stats.numDistricts.Merge(slot->cntNumDistricts);
+    g_stats.yieldBonus.Merge(slot->cntYieldBonus);
+    g_stats.distProdCost.Merge(slot->cntDistProdCost);
+    g_stats.cityHousing.Merge(slot->cntCityHousing);
 
     g_pool.Release(slot);
 }
@@ -258,6 +267,7 @@ static void __fastcall Detour_RegionEvaluatorExecute(void* job, uint32_t arg2) {
     g_stats.plotGetYield.Merge(slot->cntPlotGetYield);
     g_stats.loyaltyFast.Merge(slot->cntLoyaltyFast);
     g_stats.settleScanFast.Merge(slot->cntSettleScanFast);
+    g_stats.yieldBonus.Merge(slot->cntYieldBonus);
     g_regionPool.Release(slot);
 }
 
@@ -348,23 +358,27 @@ static int32_t __fastcall Detour_GetDistrictAdjacencyYield(void* mgrPtr, int32_t
     }
 
     const HypoKind hk = ClassifyHypo(hypos);
-    if (outContributors != nullptr || hk == HypoKind::Active) {
+    if (outContributors != nullptr || hk == HypoKind::Active || !plotPtr) {
         ++c->cntAdjYield.bypass;
         return g_origGetAdjYield(mgrPtr, playerId, adjChangeDef, yieldType,
                                  plotPtr, hypos, outContributors);
     }
 
-    const GetAdjYieldKey key{
-        reinterpret_cast<uintptr_t>(mgrPtr),
-        reinterpret_cast<uintptr_t>(adjChangeDef),
-        reinterpret_cast<uintptr_t>(plotPtr),
-        playerId,
-        yieldType,
-        static_cast<uint8_t>(hk)
-    };
-    const uint64_t h = key.Hash();
+    const int32_t px = static_cast<int32_t>(*reinterpret_cast<const int16_t*>(static_cast<const uint8_t*>(plotPtr) + 0x28));
+    const int32_t py = static_cast<int32_t>(*reinterpret_cast<const int16_t*>(static_cast<const uint8_t*>(plotPtr) + 0x2a));
+    uint32_t key32 = 0;
+    if (__builtin_expect(!c->TryMakeCompactAdjKey(
+            reinterpret_cast<uintptr_t>(mgrPtr), playerId,
+            reinterpret_cast<uintptr_t>(adjChangeDef), yieldType,
+            px, py, static_cast<uint8_t>(hk), &key32), 0)) {
+        ++c->cntAdjYield.bypass;
+        return g_origGetAdjYield(mgrPtr, playerId, adjChangeDef, yieldType,
+                                 plotPtr, hypos, outContributors);
+    }
+
+    const uint64_t h = HashCompactAdjKey(key32);
     int32_t cached = 0;
-    if (c->adjYield.Find(c->gen, key, h, &cached)) {
+    if (c->adjYield.Find(c->gen, key32, h, &cached)) {
         ++c->cntAdjYield.hits;
         if (ConsumeVerifyBudget()) {
             const int32_t actual = g_origGetAdjYield(mgrPtr, playerId, adjChangeDef, yieldType,
@@ -380,7 +394,7 @@ static int32_t __fastcall Detour_GetDistrictAdjacencyYield(void* mgrPtr, int32_t
     ++c->cntAdjYield.misses;
     const int32_t res = g_origGetAdjYield(mgrPtr, playerId, adjChangeDef, yieldType,
                                           plotPtr, hypos, outContributors);
-    c->adjYield.Insert(c->gen, key, h, res);
+    c->adjYield.Insert(c->gen, key32, h, res);
     return res;
 }
 
@@ -685,6 +699,113 @@ static int32_t __fastcall Detour_GetNumDistrictsOfType(void* cityDistPtr, int32_
     return res;
 }
 
+static int32_t* __fastcall Detour_YieldBonus(void* grandStrat, int32_t* outVal, int32_t yieldType) {
+    if (__builtin_expect(!grandStrat || !outVal, 0)) {
+        return g_origYieldBonus(grandStrat, outVal, yieldType);
+    }
+    const uintptr_t gs = reinterpret_cast<uintptr_t>(grandStrat);
+
+    if (JobCache* c = CurrentJobCache()) {
+        int32_t cached = 0;
+        if (__builtin_expect(c->yieldBonus.Find(gs, yieldType, &cached), 1)) {
+            ++c->cntYieldBonus.hits;
+            if (ConsumeVerifyBudget()) {
+                int32_t actual = 0;
+                g_origYieldBonus(grandStrat, &actual, yieldType);
+                if (actual != cached) {
+                    ++c->cntYieldBonus.mismatches;
+                    *outVal = actual;
+                    return outVal;
+                }
+            }
+            *outVal = cached;
+            return outVal;
+        }
+        ++c->cntYieldBonus.misses;
+        int32_t* ret = g_origYieldBonus(grandStrat, outVal, yieldType);
+        c->yieldBonus.Insert(gs, yieldType, *outVal);
+        return ret;
+    }
+
+    if (RegionPlotCache* rc = CurrentRegionCache()) {
+        int32_t cached = 0;
+        if (__builtin_expect(rc->yieldBonus.Find(gs, yieldType, &cached), 1)) {
+            ++rc->cntYieldBonus.hits;
+            if (ConsumeVerifyBudget()) {
+                int32_t actual = 0;
+                g_origYieldBonus(grandStrat, &actual, yieldType);
+                if (actual != cached) {
+                    ++rc->cntYieldBonus.mismatches;
+                    *outVal = actual;
+                    return outVal;
+                }
+            }
+            *outVal = cached;
+            return outVal;
+        }
+        ++rc->cntYieldBonus.misses;
+        int32_t* ret = g_origYieldBonus(grandStrat, outVal, yieldType);
+        rc->yieldBonus.Insert(gs, yieldType, *outVal);
+        return ret;
+    }
+
+    return g_origYieldBonus(grandStrat, outVal, yieldType);
+}
+
+static int32_t __fastcall Detour_GetDistrictProductionCost(void* buildQueue, int32_t districtType, int32_t flag) {
+    JobCache* c = CurrentJobCache();
+    if (__builtin_expect(!c || !buildQueue, 1)) {
+        return g_origGetDistProdCost(buildQueue, districtType, flag);
+    }
+
+    const DistProdCostKey key{ reinterpret_cast<uintptr_t>(buildQueue), districtType, flag };
+    const uint64_t h = key.Hash();
+    int32_t cached = 0;
+    if (c->distProdCost.Find(c->gen, key, h, &cached)) {
+        ++c->cntDistProdCost.hits;
+        if (ConsumeVerifyBudget()) {
+            const int32_t actual = g_origGetDistProdCost(buildQueue, districtType, flag);
+            if (actual != cached) {
+                ++c->cntDistProdCost.mismatches;
+                return actual;
+            }
+        }
+        return cached;
+    }
+
+    ++c->cntDistProdCost.misses;
+    const int32_t res = g_origGetDistProdCost(buildQueue, districtType, flag);
+    c->distProdCost.Insert(c->gen, key, h, res);
+    return res;
+}
+
+static int32_t __fastcall Detour_GetHousing(void* cityGrowth) {
+    JobCache* c = CurrentJobCache();
+    if (__builtin_expect(!c || !cityGrowth, 1)) {
+        return g_origGetHousing(cityGrowth);
+    }
+
+    const uintptr_t key = reinterpret_cast<uintptr_t>(cityGrowth);
+    const uint64_t h = ((key >> 4) * 0xBF58476D1CE4E5B9ULL) >> 24;
+    int32_t cached = 0;
+    if (c->cityHousing.Find(c->gen, key, h, &cached)) {
+        ++c->cntCityHousing.hits;
+        if (ConsumeVerifyBudget()) {
+            const int32_t actual = g_origGetHousing(cityGrowth);
+            if (actual != cached) {
+                ++c->cntCityHousing.mismatches;
+                return actual;
+            }
+        }
+        return cached;
+    }
+
+    ++c->cntCityHousing.misses;
+    const int32_t res = g_origGetHousing(cityGrowth);
+    c->cityHousing.Insert(c->gen, key, h, res);
+    return res;
+}
+
 static void EnsureCityCentersBuilt(RegionPlotCache* rc, const void* map) noexcept {
     if (rc->cityCentersBuilt) return;
     rc->cityCentersBuilt = true;
@@ -895,6 +1016,9 @@ public:
         ok &= VerifyPrologue(ctx.image, kP_CE_PlotGetYield, &f);
         ok &= VerifyPrologue(ctx.image, kP_RT_HasDistrict, &f);
         ok &= VerifyPrologue(ctx.image, kP_CE_GetNumDistType, &f);
+        ok &= VerifyPrologue(ctx.image, kP_CE_YieldBonus, &f);
+        ok &= VerifyPrologue(ctx.image, kP_CE_GetDistProdCost, &f);
+        ok &= VerifyPrologue(ctx.image, kP_CE_GetHousing, &f);
         ok &= VerifyPrologue(ctx.image, kP_CI_IterateNeighbors2, &f);
         ok &= VerifyPrologue(ctx.image, kP_CI_SettleEvalLambda, &f);
         ok &= VerifySite(ctx.image, "CI_SettleVtableLea", &f);
@@ -1005,6 +1129,24 @@ public:
                 reinterpret_cast<void**>(&g_origGetNumDistType), kMod, &reason)) {
             ++hooked;
         }
+        if (ctx.mux->InstallExclusive(
+                ctx.image.MutPtr(kPrologues[kP_CE_YieldBonus].rva),
+                reinterpret_cast<void*>(&Detour_YieldBonus),
+                reinterpret_cast<void**>(&g_origYieldBonus), kMod, &reason)) {
+            ++hooked;
+        }
+        if (ctx.mux->InstallExclusive(
+                ctx.image.MutPtr(kPrologues[kP_CE_GetDistProdCost].rva),
+                reinterpret_cast<void*>(&Detour_GetDistrictProductionCost),
+                reinterpret_cast<void**>(&g_origGetDistProdCost), kMod, &reason)) {
+            ++hooked;
+        }
+        if (ctx.mux->InstallExclusive(
+                ctx.image.MutPtr(kPrologues[kP_CE_GetHousing].rva),
+                reinterpret_cast<void*>(&Detour_GetHousing),
+                reinterpret_cast<void**>(&g_origGetHousing), kMod, &reason)) {
+            ++hooked;
+        }
 
         g_loyaltyLambda    = reinterpret_cast<FnLoyaltyLambda>(ctx.image.MutPtr(kPrologues[kP_CI_LoyaltyLambda].rva));
         g_settleLambda     = reinterpret_cast<FnSettleLambda>(ctx.image.MutPtr(kPrologues[kP_CI_SettleEvalLambda].rva));
@@ -1041,7 +1183,7 @@ public:
         g_active.store(true, std::memory_order_release);
 
         char buf[96];
-        snprintf(buf, sizeof buf, "active (%d/12 caches, Verify=%d)", hooked, g_cfgVerify);
+        snprintf(buf, sizeof buf, "active (%d/15 caches, Verify=%d)", hooked, g_cfgVerify);
         detail = buf;
         return ModuleStatus::Active;
     }
@@ -1095,6 +1237,9 @@ public:
         logOne("NumDistricts",     g_stats.numDistricts);
         logOne("LoyaltyFast",      g_stats.loyaltyFast);
         logOne("SettleScanFast",   g_stats.settleScanFast);
+        logOne("YieldBonus",       g_stats.yieldBonus);
+        logOne("DistProdCost",     g_stats.distProdCost);
+        logOne("CityHousing",      g_stats.cityHousing);
     }
 };
 

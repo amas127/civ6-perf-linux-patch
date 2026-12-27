@@ -28,7 +28,7 @@
 #include <vector>
 
 #ifndef CIV6PERF_VERSION_STR
-#define CIV6PERF_VERSION_STR "0.1.0"
+#define CIV6PERF_VERSION_STR "0.2.0"
 #endif
 
 #ifndef CIV6PERF_DEV_BUILD
@@ -51,6 +51,8 @@ struct HostState {
     ModuleContext ctx{};
     std::vector<std::unique_ptr<IPerfModule>> modules;
     std::vector<ModuleRunState> states;
+    SRWLOCK gcStatusLock = SRWLOCK_INIT;
+    std::vector<std::pair<std::string, std::string>> gcStatuses;
     bool installed = false;
 };
 
@@ -324,13 +326,21 @@ static int __fastcall lPerfGetRuntimeStatus(void* L) {
         return 0;
     }
     HookAPI* api = h->api;
-    api->LuaCreateTable(L, 0, static_cast<int>(h->states.size()));
+    AcquireSRWLockShared(&h->gcStatusLock);
+    const int nTotal = static_cast<int>(h->states.size() + h->gcStatuses.size());
+    api->LuaCreateTable(L, 0, nTotal);
     for (const auto& st : h->states) {
         if (!st.mod) continue;
         api->LuaPushFString(L, "%s", st.mod->Name());
         api->LuaPushFString(L, "%s", StatusName(st.status));
         api->LuaSetTable(L, -3);
     }
+    for (const auto& kv : h->gcStatuses) {
+        api->LuaPushFString(L, "%s", kv.first.c_str());
+        api->LuaPushFString(L, "%s", kv.second.c_str());
+        api->LuaSetTable(L, -3);
+    }
+    ReleaseSRWLockShared(&h->gcStatusLock);
     return 1;
 }
 
@@ -494,6 +504,25 @@ extern "C" __declspec(dllexport) void OnMessage(const char* topic, const void* d
     if (!topic || !h || g_processExiting.load(std::memory_order_acquire)) return;
     if (strcmp(topic, "status") == 0) {
         DumpStatus(*h);
+        return;
+    }
+    if (strcmp(topic, "civ6perf_gc_status") == 0 && data && len > 0) {
+        std::vector<std::pair<std::string, std::string>> parsed;
+        const char* p = static_cast<const char*>(data);
+        const char* end = p + len;
+        while (p < end) {
+            const char* nl = static_cast<const char*>(std::memchr(p, '\n', static_cast<size_t>(end - p)));
+            const char* lineEnd = nl ? nl : end;
+            const char* eq = static_cast<const char*>(std::memchr(p, '=', static_cast<size_t>(lineEnd - p)));
+            if (eq && eq > p && eq + 1 < lineEnd) {
+                parsed.emplace_back(std::string(p, static_cast<size_t>(eq - p)),
+                                    std::string(eq + 1, static_cast<size_t>(lineEnd - eq - 1)));
+            }
+            p = nl ? (nl + 1) : end;
+        }
+        AcquireSRWLockExclusive(&h->gcStatusLock);
+        h->gcStatuses = std::move(parsed);
+        ReleaseSRWLockExclusive(&h->gcStatusLock);
         return;
     }
     for (auto& st : h->states) {

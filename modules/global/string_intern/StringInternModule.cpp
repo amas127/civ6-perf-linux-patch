@@ -97,12 +97,16 @@ static void* __fastcall Detour_GlobalStrIntern(void* tbl, const char* str, size_
                 return orig;
             }
         }
+#if CIV6PERF_DEV_BUILD
         InterlockedIncrement64(&g_hits);
+#endif
         return const_cast<void*>(cached);
     }
 
     void* entry = g_origIntern(tbl, str, len);
+#if CIV6PERF_DEV_BUILD
     InterlockedIncrement64(&g_misses);
+#endif
     if (entry) {
         g_cache->Insert(str, len, h, entry);
     }
@@ -169,17 +173,28 @@ public:
         InterlockedExchange(&g_active, 0);
         const long long hits = g_hits;
         const long long misses = g_misses;
-        if (g_log && (hits + misses) > 0) {
-            const CacheType::Summary sum = g_cache ? g_cache->GetSummary() : CacheType::Summary{};
-            const double hitPct = 100.0 * static_cast<double>(hits) / static_cast<double>(hits + misses);
-            g_log->ModuleSay(
-                kMod,
-                "summary: hits=%lld misses=%lld (%.1f%% hit) unique=%llu cap=%llu pass=%lld mismatch=%lld",
-                hits, misses, hitPct,
-                static_cast<unsigned long long>(sum.uniqueEntries),
-                static_cast<unsigned long long>(sum.totalCapacity),
-                static_cast<long long>(g_passthrough),
-                static_cast<long long>(g_mismatches));
+        if (g_log && g_cache) {
+            const CacheType::Summary sum = g_cache->GetSummary();
+            if (hits + misses > 0) {
+                const double hitPct = 100.0 * static_cast<double>(hits) / static_cast<double>(hits + misses);
+                g_log->ModuleSay(
+                    kMod,
+                    "summary: hits=%lld misses=%lld (%.1f%% hit) unique=%llu cap=%llu pass=%lld mismatch=%lld",
+                    hits, misses, hitPct,
+                    static_cast<unsigned long long>(sum.uniqueEntries),
+                    static_cast<unsigned long long>(sum.totalCapacity),
+                    static_cast<long long>(g_passthrough),
+                    static_cast<long long>(g_mismatches));
+            } else if (sum.uniqueEntries > 0) {
+                g_log->ModuleSay(
+                    kMod,
+                    "summary: unique=%llu cap=%llu inserts=%llu pass=%lld mismatch=%lld",
+                    static_cast<unsigned long long>(sum.uniqueEntries),
+                    static_cast<unsigned long long>(sum.totalCapacity),
+                    static_cast<unsigned long long>(sum.misses),
+                    static_cast<long long>(g_passthrough),
+                    static_cast<long long>(g_mismatches));
+            }
         }
     }
 

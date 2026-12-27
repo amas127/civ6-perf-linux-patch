@@ -24,13 +24,14 @@ enum class DbKind : uint8_t {
 
 struct TuningOptions {
     int cacheSizeKiB = 32768;       // 32 MiB negative cache_size; 0 = leave SQLite default
+    int mmapSizeMiB = 32;           // 32 MiB PRAGMA mmap_size on read-only non-Localization disk DBs; 0 = off
     bool tempStoreMemory = true;    // PRAGMA temp_store = MEMORY
     bool fastDebugDumps = true;     // synchronous=OFF + journal_mode=MEMORY on Debug*.sqlite dumps
     bool normalSyncPersistent = true; // synchronous=NORMAL on writable persistent disk DBs
 };
 
 struct PragmaPlan {
-    static constexpr size_t kMaxPragmas = 4;
+    static constexpr size_t kMaxPragmas = 5;
     DbKind kind = DbKind::PersistentDisk;
     bool writable = false;
     size_t count = 0;
@@ -114,6 +115,12 @@ inline int ClampCacheSizeKiB(int kib) {
     return kib;
 }
 
+inline int ClampMmapSizeMiB(int mib) {
+    if (mib <= 0) return 0;
+    if (mib > 256) return 256;
+    return mib;
+}
+
 inline void BuildPragmaPlan(const char* path, int sqliteFlags, const TuningOptions& opts, PragmaPlan& out) {
     out = PragmaPlan{};
     out.kind = ClassifyDatabase(path, sqliteFlags);
@@ -127,6 +134,15 @@ inline void BuildPragmaPlan(const char* path, int sqliteFlags, const TuningOptio
     if (cacheKiB > 0) {
         char buf[64];
         snprintf(buf, sizeof(buf), "PRAGMA cache_size = -%d;", cacheKiB);
+        out.Push(buf);
+    }
+
+    const int mmapMiB = ClampMmapSizeMiB(opts.mmapSizeMiB);
+    const bool isLocDb = detail::ContainsCaseInsensitive(path, "Localization");
+    if (mmapMiB > 0 && out.kind != DbKind::Memory && !out.writable && !isLocDb) {
+        char buf[64];
+        snprintf(buf, sizeof(buf), "PRAGMA mmap_size = %llu;",
+                 static_cast<unsigned long long>(mmapMiB) * 1024ULL * 1024ULL);
         out.Push(buf);
     }
 

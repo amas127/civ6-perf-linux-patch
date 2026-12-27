@@ -117,53 +117,59 @@
 
                 <Box Anchor="C,T" Offset="0,38" Size="760,1" Color="122,176,232,140" />
 
-                <!-- Left column (7 modules) -->
+                <!-- Left column (8 modules) -->
                 <GridButton ID="ChkGreatWorks" Style="CheckBoxControl"
-                            Anchor="L,T" Offset="12,48" Size="364,24" States="8" FontSize="16"
+                            Anchor="L,T" Offset="12,46" Size="364,24" States="8" FontSize="15"
                             TextOffset="-8,0" String="GreatWorks" />
                 <GridButton ID="ChkPlotScan" Style="CheckBoxControl"
-                            Anchor="L,T" Offset="12,84" Size="364,24" States="8" FontSize="16"
+                            Anchor="L,T" Offset="12,77" Size="364,24" States="8" FontSize="15"
                             TextOffset="-8,0" String="PlotScan" />
                 <GridButton ID="ChkBuildingYields" Style="CheckBoxControl"
-                            Anchor="L,T" Offset="12,120" Size="364,24" States="8" FontSize="16"
+                            Anchor="L,T" Offset="12,108" Size="364,24" States="8" FontSize="15"
                             TextOffset="-8,0" String="BuildingYields" />
                 <GridButton ID="ChkEffectsFast" Style="CheckBoxControl"
-                            Anchor="L,T" Offset="12,156" Size="364,24" States="8" FontSize="16"
+                            Anchor="L,T" Offset="12,139" Size="364,24" States="8" FontSize="15"
                             TextOffset="-8,0" String="EffectsFast" />
                 <GridButton ID="ChkPathfinderFast" Style="CheckBoxControl"
-                            Anchor="L,T" Offset="12,192" Size="364,24" States="8" FontSize="16"
+                            Anchor="L,T" Offset="12,170" Size="364,24" States="8" FontSize="15"
                             TextOffset="-8,0" String="PathfinderFast" />
                 <GridButton ID="ChkDefFindFast" Style="CheckBoxControl"
-                            Anchor="L,T" Offset="12,228" Size="364,24" States="8" FontSize="16"
+                            Anchor="L,T" Offset="12,201" Size="364,24" States="8" FontSize="15"
                             TextOffset="-8,0" String="DefFindFast" />
                 <GridButton ID="ChkImprovementTableFast" Style="CheckBoxControl"
-                            Anchor="L,T" Offset="12,264" Size="364,24" States="8" FontSize="16"
+                            Anchor="L,T" Offset="12,232" Size="364,24" States="8" FontSize="15"
                             TextOffset="-8,0" String="ImprovementTableFast" />
-
-                <!-- Right column (4 modules + Diagnostics) -->
                 <GridButton ID="ChkRulesTableFast" Style="CheckBoxControl"
-                            Anchor="L,T" Offset="404,48" Size="364,24" States="8" FontSize="16"
+                            Anchor="L,T" Offset="12,263" Size="364,24" States="8" FontSize="15"
                             TextOffset="-8,0" String="RulesTableFast" />
+
+                <!-- Right column (5 modules + Diagnostics) -->
                 <GridButton ID="ChkCityEvalCache" Style="CheckBoxControl"
-                            Anchor="L,T" Offset="404,84" Size="364,24" States="8" FontSize="16"
+                            Anchor="L,T" Offset="404,46" Size="364,24" States="8" FontSize="15"
                             TextOffset="-8,0" String="CityEvalCache" />
                 <GridButton ID="ChkSyncTrackedFast" Style="CheckBoxControl"
-                            Anchor="L,T" Offset="404,120" Size="364,24" States="8" FontSize="16"
+                            Anchor="L,T" Offset="404,77" Size="364,24" States="8" FontSize="15"
                             TextOffset="-8,0" String="SyncTrackedFast" />
                 <GridButton ID="ChkTradePathFast" Style="CheckBoxControl"
-                            Anchor="L,T" Offset="404,156" Size="364,24" States="8" FontSize="16"
+                            Anchor="L,T" Offset="404,108" Size="364,24" States="8" FontSize="15"
                             TextOffset="-8,0" String="TradePathFast" />
+                <GridButton ID="ChkCoreLookupFast" Style="CheckBoxControl"
+                            Anchor="L,T" Offset="404,139" Size="364,24" States="8" FontSize="15"
+                            TextOffset="-8,0" String="CoreLookupFast" />
+                <GridButton ID="ChkWorldCongressFix" Style="CheckBoxControl"
+                            Anchor="L,T" Offset="404,170" Size="364,24" States="8" FontSize="15"
+                            TextOffset="-8,0" String="WorldCongressFix" />
 
                 <Label ID="GameCoreDiagHeader" Style="FontNormal16" FontStyle="Stroke"
-                       Anchor="L,T" Offset="404,196"
+                       Anchor="L,T" Offset="404,204"
                        Color="28,48,72,255" EffectColor="255,255,255,175"
                        String="LOC_CIV6PERF_DIAG_HEADER" />
 
                 <GridButton ID="ChkProfiler" Style="CheckBoxControl"
-                            Anchor="L,T" Offset="404,226" Size="364,24" States="8" FontSize="16"
+                            Anchor="L,T" Offset="404,232" Size="364,24" States="8" FontSize="15"
                             TextOffset="-8,0" String="Profiler" />
                 <GridButton ID="ChkProfilerLogEveryTurn" Style="CheckBoxControl"
-                            Anchor="L,T" Offset="404,262" Size="364,24" States="8" FontSize="16"
+                            Anchor="L,T" Offset="404,263" Size="364,24" States="8" FontSize="15"
                             TextOffset="-8,0" String="ProfilerLogEveryTurn" />
 
                 <Label ID="GameCoreTabHint" Style="FontNormal16" FontStyle="Stroke"

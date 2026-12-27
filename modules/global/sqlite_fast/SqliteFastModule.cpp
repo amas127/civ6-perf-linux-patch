@@ -108,6 +108,8 @@ public:
         if (!w.empty()) { log.ModuleSay(kMod, "config warning: %s", w.c_str()); w.clear(); }
         g_opts.cacheSizeKiB = ClampCacheSizeKiB(cfg.GetInt(kMod, "CacheSizeKiB", 32768, &w));
         if (!w.empty()) { log.ModuleSay(kMod, "config warning: %s", w.c_str()); w.clear(); }
+        g_opts.mmapSizeMiB = ClampMmapSizeMiB(cfg.GetInt(kMod, "MmapSizeMiB", 32, &w));
+        if (!w.empty()) { log.ModuleSay(kMod, "config warning: %s", w.c_str()); w.clear(); }
         g_opts.tempStoreMemory = cfg.GetBool(kMod, "TempStoreMemory", true, &w);
         if (!w.empty()) { log.ModuleSay(kMod, "config warning: %s", w.c_str()); w.clear(); }
         g_opts.fastDebugDumps = cfg.GetBool(kMod, "FastDebugDumps", true, &w);
@@ -152,9 +154,10 @@ public:
             return ModuleStatus::Yielded;
         }
         InterlockedExchange(&g_active, 1);
-        char buf[160];
-        snprintf(buf, sizeof buf, "active on DatabaseDLL (cache=%dKiB tempMem=%d debugFast=%d normSync=%d)",
+        char buf[192];
+        snprintf(buf, sizeof buf, "active on DatabaseDLL (cache=%dKiB mmap=%dMiB tempMem=%d debugFast=%d normSync=%d)",
                  g_opts.cacheSizeKiB,
+                 g_opts.mmapSizeMiB,
                  g_opts.tempStoreMemory ? 1 : 0,
                  g_opts.fastDebugDumps ? 1 : 0,
                  g_opts.normalSyncPersistent ? 1 : 0);

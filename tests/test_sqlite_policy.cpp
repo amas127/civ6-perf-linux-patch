@@ -66,15 +66,26 @@ static void TestPragmaPlans() {
         assert(PlanContains(p, "PRAGMA journal_mode = MEMORY;"));
     }
 
-    // 3. Read-only DebugGameplay.sqlite: MUST NOT emit write-only PRAGMAs
+    // 3. Read-only DebugGameplay.sqlite: MUST NOT emit write-only PRAGMAs; gets read-only mmap_size
     {
         PragmaPlan p;
         BuildPragmaPlan("C:\\Cache\\DebugGameplay.sqlite", kSqliteOpenReadOnly, opts, p);
         assert(p.kind == DbKind::DebugCacheDump);
         assert(!p.writable);
-        assert(p.count == 2);
+        assert(p.count == 3);
         assert(PlanContains(p, "PRAGMA temp_store = MEMORY;"));
         assert(PlanContains(p, "PRAGMA cache_size = -32768;"));
+        assert(PlanContains(p, "PRAGMA mmap_size = 33554432;"));
+    }
+
+    // 3b. Read-only DebugLocalization.sqlite: skips mmap_size to avoid mapping 60+ MiB loc DB
+    {
+        PragmaPlan p;
+        BuildPragmaPlan("C:\\Cache\\DebugLocalization.sqlite", kSqliteOpenReadOnly, opts, p);
+        assert(p.kind == DbKind::DebugCacheDump);
+        assert(!p.writable);
+        assert(p.count == 2);
+        assert(!PlanContains(p, "PRAGMA mmap_size = 33554432;"));
     }
 
     // 4. Writable PersistentDisk (Mods.sqlite): synchronous=NORMAL, NEVER journal_mode
@@ -90,13 +101,14 @@ static void TestPragmaPlans() {
         assert(!PlanContains(p, "PRAGMA journal_mode = MEMORY;"));
     }
 
-    // 5. Read-only PersistentDisk (Mods.sqlite opened RO): NO synchronous PRAGMA
+    // 5. Read-only PersistentDisk (Mods.sqlite opened RO): NO synchronous PRAGMA, gets read-only mmap_size
     {
         PragmaPlan p;
         BuildPragmaPlan("C:\\Mods.sqlite", kSqliteOpenReadOnly, opts, p);
         assert(p.kind == DbKind::PersistentDisk);
         assert(!p.writable);
-        assert(p.count == 2);
+        assert(p.count == 3);
+        assert(PlanContains(p, "PRAGMA mmap_size = 33554432;"));
         assert(!PlanContains(p, "PRAGMA synchronous = NORMAL;"));
     }
 
@@ -106,9 +118,14 @@ static void TestPragmaPlans() {
         assert(ClampCacheSizeKiB(-5) == 0);
         assert(ClampCacheSizeKiB(100) == 2000);
         assert(ClampCacheSizeKiB(999999) == 262144);
+        assert(ClampMmapSizeMiB(0) == 0);
+        assert(ClampMmapSizeMiB(-1) == 0);
+        assert(ClampMmapSizeMiB(32) == 32);
+        assert(ClampMmapSizeMiB(1000) == 256);
 
         TuningOptions off{};
         off.cacheSizeKiB = 0;
+        off.mmapSizeMiB = 0;
         off.tempStoreMemory = false;
         off.fastDebugDumps = false;
         off.normalSyncPersistent = false;

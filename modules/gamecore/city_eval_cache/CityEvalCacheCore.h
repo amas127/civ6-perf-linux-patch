@@ -187,6 +187,103 @@ struct CanHaveDistrictKey {
     }
 };
 
+// Per-job open-addressed pointer intern table for Adjacency_YieldChange* (up to 1023 unique defs).
+// Shrinks adjYield slots from 48 B (768 KiB) -> 12 B (192 KiB, L2-resident, single 32-bit compare).
+struct AdjDefIntern {
+    static constexpr size_t kCap = 1024;
+    static constexpr size_t kMask = kCap - 1;
+    static constexpr uint32_t kMaxIds = 1023;
+
+    struct Entry {
+        uint32_t gen;
+        uint32_t id;    // 1..1023
+        uintptr_t ptr;
+    };
+
+    uint32_t nextId;
+    Entry slots[kCap];
+
+    void ClearGenerations() noexcept {
+        for (size_t i = 0; i < kCap; ++i) {
+            slots[i].gen = 0;
+        }
+    }
+
+    void ResetJob() noexcept {
+        nextId = 0;
+    }
+
+    uint32_t Intern(uint32_t gen, uintptr_t ptr) noexcept {
+        const size_t base = static_cast<size_t>(((ptr >> 3) * 0x9E3779B97F4A7C15ULL) >> 54) & kMask;
+        for (size_t p = 0; p < 16; ++p) {
+            Entry& e = slots[(base + p) & kMask];
+            if (e.gen != gen) {
+                if (nextId >= kMaxIds) return 0;
+                e.gen = gen;
+                e.ptr = ptr;
+                e.id = ++nextId;
+                return e.id;
+            }
+            if (e.ptr == ptr) {
+                return e.id;
+            }
+        }
+        return 0;
+    }
+};
+
+inline uint64_t HashCompactAdjKey(uint32_t key32) noexcept {
+    return (static_cast<uint64_t>(key32) * 0x9E3779B97F4A7C15ULL) >> 32;
+}
+
+struct DistProdCostKey {
+    uintptr_t buildQueue;
+    int32_t districtType;
+    int32_t flag;
+
+    bool operator==(const DistProdCostKey& o) const noexcept {
+        return districtType == o.districtType && flag == o.flag && buildQueue == o.buildQueue;
+    }
+
+    uint64_t Hash() const noexcept {
+        const uint64_t k = (buildQueue >> 4) ^
+                           (static_cast<uint64_t>(static_cast<uint32_t>(districtType)) << 24) ^
+                           (static_cast<uint64_t>(static_cast<uint32_t>(flag)) << 48);
+        return (k * 0xBF58476D1CE4E5B9ULL) >> 24;
+    }
+};
+
+struct YieldBonusCache {
+    uintptr_t grandStrat;
+    uint8_t valid[8];
+    int32_t val[8];
+
+    void Reset() noexcept {
+        grandStrat = 0;
+        std::memset(valid, 0, sizeof(valid));
+    }
+
+    bool Find(uintptr_t gs, int32_t yieldType, int32_t* outVal) const noexcept {
+        if (__builtin_expect(gs != grandStrat || static_cast<uint32_t>(yieldType) >= 8u, 0)) {
+            return false;
+        }
+        if (!valid[yieldType]) return false;
+        *outVal = val[yieldType];
+        return true;
+    }
+
+    void Insert(uintptr_t gs, int32_t yieldType, int32_t v) noexcept {
+        if (static_cast<uint32_t>(yieldType) >= 8u) return;
+        if (grandStrat == 0) {
+            grandStrat = gs;
+        } else if (grandStrat != gs) {
+            return;
+        }
+        val[yieldType] = v;
+        valid[yieldType] = 1;
+    }
+};
+
 struct GetAdjYieldKey {
     uintptr_t mgrPtr;
     uintptr_t adjChangeDef;
@@ -390,6 +487,9 @@ struct CacheCounter {
 struct JobCache {
     uint32_t gen;
     uint32_t slotIndex;
+    uintptr_t adjMgrPtr;
+    int32_t adjPlayerId;
+    uint8_t adjScopeSet;
 
     LocalCounter cntImprovCanBuild;
     LocalCounter cntCanHaveDistrict;
@@ -401,19 +501,57 @@ struct JobCache {
     LocalCounter cntPlotGetYield;
     LocalCounter cntHasDistrict;
     LocalCounter cntNumDistricts;
+    LocalCounter cntYieldBonus;
+    LocalCounter cntDistProdCost;
+    LocalCounter cntCityHousing;
 
-    MemoTable<ImprovCanBuildKey, uint8_t, 256>    improvCanBuild;
-    MemoTable<CanHaveDistrictKey, uint8_t, 2048>  canHaveDistrict;
-    MemoTable<GetAdjYieldKey, int32_t, 16384>     adjYield;
-    MemoTable<ScoreItemKey, int32_t, 512>         scoreItem;
-    MemoTable<ScoreImprovYieldKey, int32_t, 512>  scoreImprovYield;
-    MemoTable<ScoreWonderKey, int32_t, 256>       scoreWonder;
-    MemoTable<CityGetYieldKey, int32_t, 64>       cityGetYield;
-    MemoTable<PlotGetYieldKey, int32_t, 512, 8>   plotGetYield;
-    MemoTable<HasDistrictKey, uint8_t, 64, 4>     hasDistrict;
-    MemoTable<HasDistrictKey, int32_t, 64, 4>     numDistricts;
+    YieldBonusCache                                yieldBonus;
+    AdjDefIntern                                   adjDefIntern;
+    MemoTable<ImprovCanBuildKey, uint8_t, 256>     improvCanBuild;
+    MemoTable<CanHaveDistrictKey, uint8_t, 2048>   canHaveDistrict;
+    MemoTable<uint32_t, int32_t, 16384, 16>        adjYield;
+    MemoTable<ScoreItemKey, int32_t, 512>          scoreItem;
+    MemoTable<ScoreImprovYieldKey, int32_t, 512>   scoreImprovYield;
+    MemoTable<ScoreWonderKey, int32_t, 256>        scoreWonder;
+    MemoTable<CityGetYieldKey, int32_t, 64>        cityGetYield;
+    MemoTable<PlotGetYieldKey, int32_t, 512, 8>    plotGetYield;
+    MemoTable<HasDistrictKey, uint8_t, 64, 4>      hasDistrict;
+    MemoTable<HasDistrictKey, int32_t, 64, 4>      numDistricts;
+    MemoTable<DistProdCostKey, int32_t, 64, 8>     distProdCost;
+    MemoTable<uintptr_t, int32_t, 16, 4>           cityHousing;
+
+    bool TryMakeCompactAdjKey(uintptr_t mgrPtr, int32_t playerId, uintptr_t adjChangeDef,
+                              int32_t yieldType, int32_t plotX, int32_t plotY,
+                              uint8_t hypoKind, uint32_t* outKey) noexcept {
+        if (!adjScopeSet) {
+            adjMgrPtr = mgrPtr;
+            adjPlayerId = playerId;
+            adjScopeSet = 1;
+        } else if (mgrPtr != adjMgrPtr || playerId != adjPlayerId) {
+            return false;
+        }
+        if (static_cast<uint32_t>(plotX) > 255u ||
+            static_cast<uint32_t>(plotY) > 255u ||
+            static_cast<uint32_t>(yieldType) > 31u ||
+            hypoKind > 1u) {
+            return false;
+        }
+        const uint32_t adjId = adjDefIntern.Intern(gen, adjChangeDef);
+        if (adjId == 0) return false;
+        *outKey = (adjId << 22) |
+                  (static_cast<uint32_t>(hypoKind) << 21) |
+                  (static_cast<uint32_t>(yieldType) << 16) |
+                  (static_cast<uint32_t>(plotY) << 8) |
+                  static_cast<uint32_t>(plotX);
+        return true;
+    }
 
     void BeginJob() noexcept {
+        adjMgrPtr = 0;
+        adjPlayerId = 0;
+        adjScopeSet = 0;
+        yieldBonus.Reset();
+        adjDefIntern.ResetJob();
         cntImprovCanBuild.Reset();
         cntCanHaveDistrict.Reset();
         cntAdjYield.Reset();
@@ -424,8 +562,12 @@ struct JobCache {
         cntPlotGetYield.Reset();
         cntHasDistrict.Reset();
         cntNumDistricts.Reset();
+        cntYieldBonus.Reset();
+        cntDistProdCost.Reset();
+        cntCityHousing.Reset();
         ++gen;
         if (gen == 0) {
+            adjDefIntern.ClearGenerations();
             improvCanBuild.ClearGenerations();
             canHaveDistrict.ClearGenerations();
             adjYield.ClearGenerations();
@@ -436,6 +578,8 @@ struct JobCache {
             plotGetYield.ClearGenerations();
             hasDistrict.ClearGenerations();
             numDistricts.ClearGenerations();
+            distProdCost.ClearGenerations();
+            cityHousing.ClearGenerations();
             gen = 1;
         }
     }
@@ -455,6 +599,8 @@ struct RegionPlotCache {
     LocalCounter cntPlotGetYield;
     LocalCounter cntLoyaltyFast;
     LocalCounter cntSettleScanFast;
+    LocalCounter cntYieldBonus;
+    YieldBonusCache yieldBonus;
     CityCenterEntry cityCenters[kMaxCityCenters];
     MemoTable<PlotGetYieldKey, int32_t, 32768, 4> plotGetYield;
 
@@ -463,9 +609,11 @@ struct RegionPlotCache {
         cityCentersBuilt = false;
         cityCentersOverflow = false;
         cityCenterCount = 0;
+        yieldBonus.Reset();
         cntPlotGetYield.Reset();
         cntLoyaltyFast.Reset();
         cntSettleScanFast.Reset();
+        cntYieldBonus.Reset();
         ++gen;
         if (gen == 0) {
             plotGetYield.ClearGenerations();
@@ -477,6 +625,7 @@ struct RegionPlotCache {
         cntPlotGetYield.Reset();
         cntLoyaltyFast.Reset();
         cntSettleScanFast.Reset();
+        cntYieldBonus.Reset();
         if (inBatch && batchGen != 0 && lastBatchGen == batchGen && gen != 0) {
             return;  // Reuse warm PlotGetYield & CityCenters across regions of same DoOffTurn!
         }
@@ -484,6 +633,7 @@ struct RegionPlotCache {
         cityCentersBuilt = false;
         cityCentersOverflow = false;
         cityCenterCount = 0;
+        yieldBonus.Reset();
         ++gen;
         if (gen == 0) {
             plotGetYield.ClearGenerations();
@@ -556,6 +706,9 @@ struct CityEvalStats {
     CacheCounter numDistricts;
     CacheCounter loyaltyFast;
     CacheCounter settleScanFast;
+    CacheCounter yieldBonus;
+    CacheCounter distProdCost;
+    CacheCounter cityHousing;
 };
 
 }  // namespace civ6perf::city_eval_cache

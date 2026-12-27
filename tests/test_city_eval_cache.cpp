@@ -111,40 +111,55 @@ static void TestMemoTableSemantics() {
     }
     CHECK(found > 0 && found <= 256, "bounded eviction keeps <= 256 valid entries");
 
-    // High-cardinality GetAdjYield test (6,000 unique entries in 16384-slot table -> ~36.6% load, 0 evictions).
+    // High-cardinality Compact GetAdjYield test (5,994 unique entries in 16384-slot 12B/slot table -> 0 evictions).
     cache.BeginJob();
     for (int32_t p = 0; p < 37; ++p) {
+        const int32_t px = 10 + (p % 7);
+        const int32_t py = 20 + (p / 7);
         for (int32_t adj = 0; adj < 27; ++adj) {
+            const uintptr_t adjPtr = 0x500000 + static_cast<uintptr_t>(adj) * 0x40;
             for (int32_t y = 0; y < 6; ++y) {
-                const GetAdjYieldKey ak{
-                    0x1000,
-                    0x500000 + static_cast<uintptr_t>(adj) * 0x40,
-                    0x100000 + static_cast<uintptr_t>(p) * 0x50,
-                    1, y, 0
-                };
-                cache.adjYield.Insert(cache.gen, ak, ak.Hash(), p * 1000 + adj * 10 + y);
+                uint32_t k32 = 0;
+                CHECK(cache.TryMakeCompactAdjKey(0x1000, 1, adjPtr, y, px, py, 0, &k32), "compact adj key ok");
+                cache.adjYield.Insert(cache.gen, k32, HashCompactAdjKey(k32), p * 1000 + adj * 10 + y);
             }
         }
     }
     int adjHits = 0;
     for (int32_t p = 0; p < 37; ++p) {
+        const int32_t px = 10 + (p % 7);
+        const int32_t py = 20 + (p / 7);
         for (int32_t adj = 0; adj < 27; ++adj) {
+            const uintptr_t adjPtr = 0x500000 + static_cast<uintptr_t>(adj) * 0x40;
             for (int32_t y = 0; y < 6; ++y) {
-                const GetAdjYieldKey ak{
-                    0x1000,
-                    0x500000 + static_cast<uintptr_t>(adj) * 0x40,
-                    0x100000 + static_cast<uintptr_t>(p) * 0x50,
-                    1, y, 0
-                };
+                uint32_t k32 = 0;
+                CHECK(cache.TryMakeCompactAdjKey(0x1000, 1, adjPtr, y, px, py, 0, &k32), "compact adj key lookup ok");
                 int32_t got = -1;
-                if (cache.adjYield.Find(cache.gen, ak, ak.Hash(), &got)) {
+                if (cache.adjYield.Find(cache.gen, k32, HashCompactAdjKey(k32), &got)) {
                     CHECK(got == p * 1000 + adj * 10 + y, "adjYield high-cardinality value match");
                     ++adjHits;
                 }
             }
         }
     }
-    CHECK(adjHits == 37 * 27 * 6, "all 5994 unique adjYield entries retained with 0 evictions");
+    CHECK(adjHits == 37 * 27 * 6, "all 5994 unique compact adjYield entries retained with 0 evictions");
+    // Out-of-scope playerId or coord must fail cleanly to bypass.
+    uint32_t badKey = 0;
+    CHECK(!cache.TryMakeCompactAdjKey(0x1000, 2, 0x500000, 0, 10, 20, 0, &badKey), "mismatched playerId bypasses");
+    CHECK(!cache.TryMakeCompactAdjKey(0x1000, 1, 0x500000, 0, 300, 20, 0, &badKey), "x>255 bypasses");
+
+    // YieldBonus direct 8-slot cache test.
+    cache.BeginJob();
+    int32_t ybOut = 0;
+    CHECK(!cache.yieldBonus.Find(0xABC0, 0, &ybOut), "yieldBonus miss before insert");
+    for (int32_t y = 0; y < 6; ++y) {
+        cache.yieldBonus.Insert(0xABC0, y, 256 * (y + 1));
+    }
+    for (int32_t y = 0; y < 6; ++y) {
+        CHECK(cache.yieldBonus.Find(0xABC0, y, &ybOut) && ybOut == 256 * (y + 1), "yieldBonus hit");
+    }
+    CHECK(!cache.yieldBonus.Find(0xDEF0, 0, &ybOut), "different grandStrat misses cleanly");
+    CHECK(!cache.yieldBonus.Find(0xABC0, 8, &ybOut), "yieldType>=8 misses cleanly");
 }
 
 // 3. Multi-threaded lock-free JobCachePool stress test (16 threads x 2000 jobs).
@@ -297,15 +312,19 @@ static void TestCityEvalSimulation() {
                     if (!ok2) continue;
 
                     const uintptr_t adjDef = 0x500000 + static_cast<uintptr_t>(d2) * 0x40;
+                    const int32_t px = 10 + (p % 7);
+                    const int32_t py = 20 + (p / 7);
                     for (int y = 0; y < kYields; ++y) {
-                        const GetAdjYieldKey ak{0x10, adjDef, plotPtr, 1, y, 0};
+                        uint32_t k32 = 0;
+                        const bool okKey = cache.TryMakeCompactAdjKey(0x10, 1, adjDef, y, px, py, 0, &k32);
+                        const uint64_t kh = HashCompactAdjKey(k32);
                         int32_t ay = 0;
                         ++totalCalls;
-                        if (cache.adjYield.Find(cache.gen, ak, ak.Hash(), &ay)) {
+                        if (okKey && cache.adjYield.Find(cache.gen, k32, kh, &ay)) {
                             ++cacheHits;
                         } else {
                             ay = vanillaAdjYield(plotPtr, adjDef, y);
-                            cache.adjYield.Insert(cache.gen, ak, ak.Hash(), ay);
+                            if (okKey) cache.adjYield.Insert(cache.gen, k32, kh, ay);
                         }
                         cachedChecksum += static_cast<uint64_t>(ay);
                     }

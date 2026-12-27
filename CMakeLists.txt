@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(Civ6PerfLinuxPatch VERSION 0.1.0 LANGUAGES C CXX)
+project(Civ6PerfLinuxPatch VERSION 0.2.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -145,6 +145,8 @@ if(WIN32)
         modules/gamecore/city_eval_cache/CityEvalCacheModule.cpp
         modules/gamecore/sync_tracked_fast/SyncTrackedModule.cpp
         modules/gamecore/trade_path_fast/TradePathModule.cpp
+        modules/gamecore/core_lookup_fast/CoreLookupModule.cpp
+        modules/gamecore/world_congress_fix/WorldCongressFixModule.cpp
         modules/gamecore/profiler/ProfilerModule.cpp
     )
 
@@ -351,4 +353,15 @@ else()
     target_include_directories(test_great_works_knapsack PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     target_compile_options(test_great_works_knapsack PRIVATE ${HOST_TEST_FLAGS})
     add_test(NAME gamecore_great_works_knapsack COMMAND test_great_works_knapsack)
+
+    add_executable(test_core_lookup_fast tests/test_core_lookup_fast.cpp)
+    target_include_directories(test_core_lookup_fast PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_options(test_core_lookup_fast PRIVATE ${HOST_TEST_FLAGS} -pthread)
+    target_link_libraries(test_core_lookup_fast PRIVATE pthread)
+    add_test(NAME gamecore_core_lookup_fast COMMAND test_core_lookup_fast)
+
+    add_executable(test_world_congress_fix tests/test_world_congress_fix.cpp)
+    target_include_directories(test_world_congress_fix PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_options(test_world_congress_fix PRIVATE ${HOST_TEST_FLAGS})
+    add_test(NAME gamecore_world_congress_fix COMMAND test_world_congress_fix)
 endif()
