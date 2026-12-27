@@ -135,9 +135,47 @@ static void TestPragmaPlans() {
     }
 }
 
+static void TestImmutableUri() {
+    TuningOptions opts{};
+    // Safe read-only on-disk static/cache DBs
+    assert(ShouldUseImmutableUri("C:\\Cache\\DebugGameplay.sqlite", kSqliteOpenReadOnly, opts));
+    assert(ShouldUseImmutableUri("C:\\Cache\\Localization.sqlite", kSqliteOpenReadOnly, opts));
+    assert(ShouldUseImmutableUri("/tmp/Gameplay.sqlite", kSqliteOpenReadOnly, opts));
+    assert(ShouldUseImmutableUri("Cache\\Gameplay.sqlite", 0, opts));
+
+    // Must reject writable / create / memory / already-URI / UNC / interactive user DBs
+    assert(!ShouldUseImmutableUri("C:\\Cache\\DebugGameplay.sqlite", kSqliteOpenReadWrite, opts));
+    assert(!ShouldUseImmutableUri("C:\\Cache\\DebugGameplay.sqlite", kSqliteOpenReadOnly | kSqliteOpenCreate, opts));
+    assert(!ShouldUseImmutableUri(":memory:", kSqliteOpenReadOnly, opts));
+    assert(!ShouldUseImmutableUri("file:///C:/Cache/Gameplay.sqlite", kSqliteOpenReadOnly, opts));
+    assert(!ShouldUseImmutableUri("\\\\server\\share\\Gameplay.sqlite", kSqliteOpenReadOnly, opts));
+    assert(!ShouldUseImmutableUri("C:\\User\\Mods.sqlite", kSqliteOpenReadOnly, opts));
+    assert(!ShouldUseImmutableUri("C:\\User\\HallOfFame.sqlite", kSqliteOpenReadOnly, opts));
+
+    TuningOptions disabled = opts;
+    disabled.immutableReadOnly = false;
+    assert(!ShouldUseImmutableUri("C:\\Cache\\DebugGameplay.sqlite", kSqliteOpenReadOnly, disabled));
+
+    // URI formatting & escaping
+    char buf[256];
+    assert(BuildImmutableUri("C:\\Users\\a\\Gameplay.sqlite", buf, sizeof(buf)));
+    assert(std::strcmp(buf, "file:///C:/Users/a/Gameplay.sqlite?immutable=1") == 0);
+
+    assert(BuildImmutableUri("/home/user/Gameplay.sqlite", buf, sizeof(buf)));
+    assert(std::strcmp(buf, "file:///home/user/Gameplay.sqlite?immutable=1") == 0);
+
+    assert(BuildImmutableUri("Cache\\a%b?c#d.sqlite", buf, sizeof(buf)));
+    assert(std::strcmp(buf, "file:Cache/a%25b%3Fc%23d.sqlite?immutable=1") == 0);
+
+    // Overflow guard
+    char tiny[32];
+    assert(!BuildImmutableUri("C:\\very\\long\\path\\that\\cannot\\fit\\in\\32\\bytes.sqlite", tiny, sizeof(tiny)));
+}
+
 int main() {
     TestClassification();
     TestPragmaPlans();
+    TestImmutableUri();
     std::printf("test_sqlite_policy: ALL PASS\n");
     return 0;
 }

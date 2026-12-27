@@ -42,6 +42,7 @@ static TuningOptions g_opts{};
 static volatile LONG64 g_openedMemory = 0;
 static volatile LONG64 g_openedDebug = 0;
 static volatile LONG64 g_openedPersistent = 0;
+static volatile LONG64 g_openedImmutable = 0;
 static volatile LONG64 g_pragmasOk = 0;
 static volatile LONG64 g_pragmasFail = 0;
 static volatile LONG64 g_vtableMismatch = 0;
@@ -62,7 +63,26 @@ static bool BuildModuleImageView(HMODULE mod, ImageView& out) {
 }
 
 static void* __fastcall Detour_CreateConnection(const char* path, int flags, void* logger) {
-    void* conn = g_origCreateConnection(path, flags, logger);
+    void* conn = nullptr;
+    if (g_active && ShouldUseImmutableUri(path, flags, g_opts)) {
+        const DWORD attr = GetFileAttributesA(path);
+        char uriBuf[1024];
+        if (attr != INVALID_FILE_ATTRIBUTES &&
+            (attr & FILE_ATTRIBUTE_DIRECTORY) == 0 &&
+            BuildImmutableUri(path, uriBuf, sizeof(uriBuf))) {
+            // Note: Database::CreateConnection destroys `logger` on failure (0x1800010d7),
+            // so if the URI open fails we MUST pass nullptr on fallback to avoid double-free.
+            conn = g_origCreateConnection(uriBuf, flags | kSqliteOpenReadOnly | kSqliteOpenUri, logger);
+            if (conn) {
+                InterlockedIncrement64(&g_openedImmutable);
+            } else {
+                conn = g_origCreateConnection(path, flags, nullptr);
+            }
+        }
+    }
+    if (!conn) {
+        conn = g_origCreateConnection(path, flags, logger);
+    }
     if (!conn || !g_active) return conn;
 
     // Runtime vtable guard: confirm slot +0x20 is our verified ExecuteSingle before invoking it.
@@ -116,6 +136,8 @@ public:
         if (!w.empty()) { log.ModuleSay(kMod, "config warning: %s", w.c_str()); w.clear(); }
         g_opts.normalSyncPersistent = cfg.GetBool(kMod, "NormalSyncPersistent", true, &w);
         if (!w.empty()) { log.ModuleSay(kMod, "config warning: %s", w.c_str()); w.clear(); }
+        g_opts.immutableReadOnly = cfg.GetBool(kMod, "ImmutableReadOnly", true, &w);
+        if (!w.empty()) { log.ModuleSay(kMod, "config warning: %s", w.c_str()); w.clear(); }
     }
 
     bool IsEnabled() const override { return g_cfgEnable; }
@@ -154,10 +176,11 @@ public:
             return ModuleStatus::Yielded;
         }
         InterlockedExchange(&g_active, 1);
-        char buf[192];
-        snprintf(buf, sizeof buf, "active on DatabaseDLL (cache=%dKiB mmap=%dMiB tempMem=%d debugFast=%d normSync=%d)",
+        char buf[224];
+        snprintf(buf, sizeof buf, "active on DatabaseDLL (cache=%dKiB mmap=%dMiB immRO=%d tempMem=%d debugFast=%d normSync=%d)",
                  g_opts.cacheSizeKiB,
                  g_opts.mmapSizeMiB,
+                 g_opts.immutableReadOnly ? 1 : 0,
                  g_opts.tempStoreMemory ? 1 : 0,
                  g_opts.fastDebugDumps ? 1 : 0,
                  g_opts.normalSyncPersistent ? 1 : 0);
@@ -170,11 +193,12 @@ public:
         const long long total = g_openedMemory + g_openedDebug + g_openedPersistent;
         if (g_log && total > 0) {
             g_log->ModuleSay(kMod,
-                             "summary: tuned=%lld (mem=%lld debug=%lld disk=%lld) pragmas ok=%lld fail=%lld vtSkip=%lld",
+                             "summary: tuned=%lld (mem=%lld debug=%lld disk=%lld immRO=%lld) pragmas ok=%lld fail=%lld vtSkip=%lld",
                              total,
                              static_cast<long long>(g_openedMemory),
                              static_cast<long long>(g_openedDebug),
                              static_cast<long long>(g_openedPersistent),
+                             static_cast<long long>(g_openedImmutable),
                              static_cast<long long>(g_pragmasOk),
                              static_cast<long long>(g_pragmasFail),
                              static_cast<long long>(g_vtableMismatch));
