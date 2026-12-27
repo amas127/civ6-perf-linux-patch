@@ -64,6 +64,28 @@ int main() {
     // Missing pair
     assert(tbl.Find(99, 99) == nullptr);
 
+    // 3. Overflow / mega-mod fallback state transitions & recovery on DB reload
+    {
+        IndexedRuleTable<32, 4> smallTbl{};
+        smallTbl.Reset();
+        std::vector<ValidRule> tooMany(5, ValidRule{1, 1, -1, -1, 0, 0, 0, 0});
+        const int db1Begin = 0, db1End = 0;
+        const int db2Begin = 0, db2End = 0;
+        assert(!smallTbl.BuildFromRules(&db1Begin, &db1End, tooMany.data(), tooMany.size()));
+        smallTbl.MarkFallback(&db1Begin, &db1End);
+        assert(!smallTbl.IsReadyFor(&db1Begin, &db1End));
+        assert(smallTbl.IsFallbackFor(&db1Begin, &db1End));
+        assert(!smallTbl.IsFallbackFor(&db2Begin, &db2End));
+
+        // Reload with smaller DB recovers cleanly
+        std::vector<ValidRule> okRules = {ValidRule{2, 3, -1, -1, 0, 0, 0, 0}};
+        assert(smallTbl.BuildFromRules(&db2Begin, &db2End, okRules.data(), okRules.size()));
+        smallTbl.state.store(2, std::memory_order_release);
+        assert(smallTbl.IsReadyFor(&db2Begin, &db2End));
+        assert(!smallTbl.IsFallbackFor(&db2Begin, &db2End));
+        assert(smallTbl.Find(2, 3) != nullptr);
+    }
+
     printf("test_improvement_table_fast: PASS\n");
     return 0;
 }

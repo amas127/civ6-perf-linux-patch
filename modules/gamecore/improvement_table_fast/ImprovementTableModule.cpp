@@ -113,6 +113,47 @@ inline int32_t FindDefIndexByStr(const PtrVec* vec, size_t hashOff, const char* 
 }
 
 template <bool IsTerrain>
+inline bool ParseValidRule(const uint8_t* row,
+                           const PtrVec* impVec,
+                           const PtrVec* tgtVec,
+                           const PtrVec* civVec,
+                           const PtrVec* tecVec,
+                           ValidRule& out) noexcept {
+    const char* impStr = *reinterpret_cast<const char* const*>(
+        row + (IsTerrain ? kOffRowImpStr_VT : kOffRowImpStr_VF));
+    const char* tgtStr = *reinterpret_cast<const char* const*>(
+        row + (IsTerrain ? kOffRowTerStr_VT : kOffRowFeatStr_VF));
+
+    const int32_t tgtId = FindDefIndexByStr(tgtVec, kOffHash18, tgtStr);
+    if (tgtId < 0) return false;
+    const int32_t impId = FindDefIndexByStr(impVec, kOffHash1C, impStr);
+    if (impId < 0) return false;
+
+    ValidRule r{};
+    r.impId = impId;
+    r.targetId = tgtId;
+    r.hasCivicObj = (*reinterpret_cast<const void* const*>(row + kOffRowCivicObj) != nullptr) ? 1 : 0;
+    r.hasTechObj  = (*reinterpret_cast<const void* const*>(row + kOffRowTechObj)  != nullptr) ? 1 : 0;
+
+    const uint8_t hasCivFlag = *(row + kOffRowHasCivicStr);
+    const char* civStr = hasCivFlag
+        ? *reinterpret_cast<const char* const*>(row + kOffRowCivicStr)
+        : nullptr;
+    r.hasCivicStr = (civStr != nullptr) ? 1 : 0;
+    r.prereqCivicId = civStr ? FindDefIndexByStr(civVec, kOffHash18, civStr) : -1;
+
+    const uint8_t hasTecFlag = *(row + kOffRowHasTechStr);
+    const char* tecStr = hasTecFlag
+        ? *reinterpret_cast<const char* const*>(row + kOffRowTechStr)
+        : nullptr;
+    r.hasTechStr = (tecStr != nullptr) ? 1 : 0;
+    r.prereqTechId = tecStr ? FindDefIndexByStr(tecVec, kOffHash18, tecStr) : -1;
+
+    out = r;
+    return true;
+}
+
+template <bool IsTerrain>
 static bool EnsureTableBuilt(IndexedRuleTable<4096, 4096>& tbl, ValidRule* scratch,
                              const PtrVec* rowsVec) noexcept {
     if (!rowsVec) return false;
@@ -121,11 +162,17 @@ static bool EnsureTableBuilt(IndexedRuleTable<4096, 4096>& tbl, ValidRule* scrat
     if (__builtin_expect(tbl.IsReadyFor(b, e), 1)) {
         return true;
     }
+    if (__builtin_expect(tbl.IsFallbackFor(b, e), 0)) {
+        return false;
+    }
 
     for (;;) {
         uint8_t cur = tbl.state.load(std::memory_order_acquire);
         if (cur == 2 && tbl.srcBegin == b && tbl.srcEnd == e) {
             return true;
+        }
+        if (cur == 3 && tbl.srcBegin == b && tbl.srcEnd == e) {
+            return false;
         }
         if (cur == 1) {
             __builtin_ia32_pause();
@@ -157,43 +204,99 @@ static bool EnsureTableBuilt(IndexedRuleTable<4096, 4096>& tbl, ValidRule* scrat
             row = static_cast<const uint8_t*>(rowsVec->begin[rowIdx]);
             if (!row) continue;
 
-            const char* impStr = *reinterpret_cast<const char* const*>(
-                row + (IsTerrain ? kOffRowImpStr_VT : kOffRowImpStr_VF));
-            const char* tgtStr = *reinterpret_cast<const char* const*>(
-                row + (IsTerrain ? kOffRowTerStr_VT : kOffRowFeatStr_VF));
-
-            const int32_t tgtId = FindDefIndexByStr(tgtVec, kOffHash18, tgtStr);
-            if (tgtId < 0) continue;
-            const int32_t impId = FindDefIndexByStr(impVec, kOffHash1C, impStr);
-            if (impId < 0) continue;
-
             ValidRule r{};
-            r.impId = impId;
-            r.targetId = tgtId;
-            r.hasCivicObj = (*reinterpret_cast<const void* const*>(row + kOffRowCivicObj) != nullptr) ? 1 : 0;
-            r.hasTechObj  = (*reinterpret_cast<const void* const*>(row + kOffRowTechObj)  != nullptr) ? 1 : 0;
-
-            const uint8_t hasCivFlag = *(row + kOffRowHasCivicStr);
-            const char* civStr = hasCivFlag
-                ? *reinterpret_cast<const char* const*>(row + kOffRowCivicStr)
-                : nullptr;
-            r.hasCivicStr = (civStr != nullptr) ? 1 : 0;
-            r.prereqCivicId = civStr ? FindDefIndexByStr(civVec, kOffHash18, civStr) : -1;
-
-            const uint8_t hasTecFlag = *(row + kOffRowHasTechStr);
-            const char* tecStr = hasTecFlag
-                ? *reinterpret_cast<const char* const*>(row + kOffRowTechStr)
-                : nullptr;
-            r.hasTechStr = (tecStr != nullptr) ? 1 : 0;
-            r.prereqTechId = tecStr ? FindDefIndexByStr(tecVec, kOffHash18, tecStr) : -1;
-
+            if (!ParseValidRule<IsTerrain>(row, impVec, tgtVec, civVec, tecVec, r)) continue;
             scratch[count++] = r;
         }
         ok = tbl.BuildFromRules(b, e, scratch, count);
     }
 
-    tbl.state.store(ok ? 2 : 0, std::memory_order_release);
+    if (ok) {
+        tbl.state.store(2, std::memory_order_release);
+    } else {
+        tbl.MarkFallback(b, e);
+    }
     return ok;
+}
+
+inline bool ImprovementNeedsSpecialAdjCheck(const uint8_t* impDef) noexcept {
+    // Check improvement special flags once (0x25b84a..0x25b872):
+    //   (([r15+0x190] - [r15+0x188]) >> 3) != 0 || ([r15+0x108] & 1) != 0 || ([r15+0x10a] & 6) != 0
+    const uintptr_t adjBegin = *reinterpret_cast<const uintptr_t*>(impDef + 0x188);
+    const uintptr_t adjEnd   = *reinterpret_cast<const uintptr_t*>(impDef + 0x190);
+    return (static_cast<int32_t>((adjEnd - adjBegin) >> 3) != 0) ||
+           ((impDef[0x108] & 0x01u) != 0) ||
+           ((impDef[0x10a] & 0x06u) != 0);
+}
+
+// Vanilla-equivalent linear scan fallback when Improvement_ValidTerrains exceeds the
+// 4096-row indexed table capacity (e.g. mega-mods) or cannot be indexed.
+static uint8_t FallbackScanValidTerrain(const PtrVec* vtRows,
+                                        void* builder,
+                                        void* plot,
+                                        int32_t impId,
+                                        int32_t playerId,
+                                        int32_t plotTerrain,
+                                        const uint8_t* impDef) noexcept {
+    if (!vtRows) return 0;
+    const PtrVec* impVec = g_getImprovements();
+    const PtrVec* terVec = g_getTerrains();
+    const PtrVec* civVec = g_getCivics();
+    const PtrVec* tecVec = g_getTechs();
+    if (!impVec || !terVec || !civVec || !tecVec) return 0;
+
+    const bool needsSpecial = ImprovementNeedsSpecialAdjCheck(impDef);
+    const size_t total = static_cast<size_t>(vtRows->end - vtRows->begin);
+
+    uint8_t* playerPtr = nullptr;
+    bool playerResolved = false;
+
+    for (size_t i = 0; i < total; ++i) {
+        const auto* row = static_cast<const uint8_t*>(vtRows->begin[i]);
+        if (!row) continue;
+
+        const uint32_t rowIdx = *reinterpret_cast<const uint32_t*>(row + kOffDefIndex);
+        if (rowIdx >= total) continue;
+        row = static_cast<const uint8_t*>(vtRows->begin[rowIdx]);
+        if (!row) continue;
+
+        const char* terStr = *reinterpret_cast<const char* const*>(row + kOffRowTerStr_VT);
+        if (FindDefIndexByStr(terVec, kOffHash18, terStr) != plotTerrain) continue;
+
+        const char* impStr = *reinterpret_cast<const char* const*>(row + kOffRowImpStr_VT);
+        if (FindDefIndexByStr(impVec, kOffHash1C, impStr) != impId) continue;
+
+        ValidRule r{};
+        if (!ParseValidRule<true>(row, impVec, terVec, civVec, tecVec, r)) continue;
+
+        if ((r.hasCivicObj || r.hasTechObj) && !playerResolved && playerId != -1) {
+            playerPtr = static_cast<uint8_t*>(g_editValidPlayer(playerId));
+            playerResolved = true;
+        }
+        const RuleEval ev = EvalRulePrereqs(
+            r, playerId, playerPtr != nullptr,
+            [&](int32_t civicId) -> bool {
+                void* culture = *reinterpret_cast<void* const*>(playerPtr + kOffPlayerCulture);
+                return g_hasCivic(culture, civicId) != 0;
+            },
+            [&](int32_t techId) -> bool {
+                void* techs = *reinterpret_cast<void* const*>(playerPtr + kOffPlayerTechs);
+                return g_hasTech(techs, techId) != 0;
+            });
+
+        if (ev == RuleEval::AbortFalse) {
+            return 0;
+        }
+        if (ev == RuleEval::Match) {
+            if (!needsSpecial) {
+                return 1;
+            }
+            if (g_validAdjRes(builder, plot, impId, playerId) == 1) {
+                return 1;
+            }
+        }
+    }
+    return 0;
 }
 
 // Replaces the ValidTerrain loop at 0x25b748..0x25baa0 inside CanHaveImprovement.
@@ -201,30 +304,22 @@ static bool EnsureTableBuilt(IndexedRuleTable<4096, 4096>& tbl, ValidRule* scrat
 static uint8_t __fastcall FastCheckValidTerrain(const uint8_t* callerRbp,
                                                 int32_t plotTerrain,
                                                 const uint8_t* impDef) noexcept {
+    void* const builder    = *reinterpret_cast<void* const*>(callerRbp + 0x5f);
+    void* const plot       = *reinterpret_cast<void* const*>(callerRbp + 0x67);
+    const int32_t impId    = *reinterpret_cast<const int32_t*>(callerRbp + 0x6f);
+    const int32_t playerId = *reinterpret_cast<const int32_t*>(callerRbp + 0x77);
+
     const PtrVec* vtRows = g_getValidTerrains();
     if (!EnsureTableBuilt<true>(g_vtTable, g_vtScratch, vtRows)) {
-        // Fallback: shouldn't happen on normal DBs (<4096 rows).
-        return 0;
+        return FallbackScanValidTerrain(vtRows, builder, plot, impId, playerId, plotTerrain, impDef);
     }
-
-    void* const builder   = *reinterpret_cast<void* const*>(callerRbp + 0x5f);
-    void* const plot      = *reinterpret_cast<void* const*>(callerRbp + 0x67);
-    const int32_t impId   = *reinterpret_cast<const int32_t*>(callerRbp + 0x6f);
-    const int32_t playerId = *reinterpret_cast<const int32_t*>(callerRbp + 0x77);
 
     const auto* bk = g_vtTable.Find(impId, plotTerrain);
     if (!bk) {
         return 0;
     }
 
-    // Check improvement special flags once (0x25b84a..0x25b872):
-    //   (([r15+0x190] - [r15+0x188]) >> 3) != 0 || ([r15+0x108] & 1) != 0 || ([r15+0x10a] & 6) != 0
-    const uintptr_t adjBegin = *reinterpret_cast<const uintptr_t*>(impDef + 0x188);
-    const uintptr_t adjEnd   = *reinterpret_cast<const uintptr_t*>(impDef + 0x190);
-    const bool needsSpecial =
-        (static_cast<int32_t>((adjEnd - adjBegin) >> 3) != 0) ||
-        ((impDef[0x108] & 0x01u) != 0) ||
-        ((impDef[0x10a] & 0x06u) != 0);
+    const bool needsSpecial = ImprovementNeedsSpecialAdjCheck(impDef);
 
     uint8_t* playerPtr = nullptr;
     bool playerResolved = false;

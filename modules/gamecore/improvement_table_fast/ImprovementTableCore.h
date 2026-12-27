@@ -116,7 +116,7 @@ struct IndexedRuleTable {
         uint8_t used;
     };
 
-    std::atomic<uint8_t> state;  // 0 = Empty, 1 = Building, 2 = Ready
+    std::atomic<uint8_t> state;  // 0 = Empty, 1 = Building, 2 = Ready, 3 = Fallback (overflow)
     const void* srcBegin;
     const void* srcEnd;
     uint32_t ruleCount;
@@ -142,6 +142,18 @@ struct IndexedRuleTable {
     inline bool IsReadyFor(const void* b, const void* e) const noexcept {
         return state.load(std::memory_order_acquire) == 2 &&
                srcBegin == b && srcEnd == e;
+    }
+
+    inline bool IsFallbackFor(const void* b, const void* e) const noexcept {
+        return state.load(std::memory_order_acquire) == 3 &&
+               srcBegin == b && srcEnd == e;
+    }
+
+    inline void MarkFallback(const void* b, const void* e) noexcept {
+        ruleCount = 0;
+        srcBegin = b;
+        srcEnd = e;
+        state.store(3, std::memory_order_release);
     }
 
     inline const Bucket* Find(int32_t impId, int32_t targetId) const noexcept {
