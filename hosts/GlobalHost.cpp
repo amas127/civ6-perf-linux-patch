@@ -532,10 +532,10 @@ extern "C" __declspec(dllexport) void OnMessage(const char* topic, const void* d
     }
 }
 
-BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID lpvReserved) {
-    if (reason == DLL_PROCESS_ATTACH) {
-        DisableThreadLibraryCalls(module);
-    } else if (reason == DLL_PROCESS_DETACH && lpvReserved != nullptr) {
+BOOL APIENTRY DllMain(HMODULE /*module*/, DWORD reason, LPVOID lpvReserved) {
+    if (reason == DLL_PROCESS_DETACH && lpvReserved != nullptr) {
+        // Note: Do NOT call DisableThreadLibraryCalls so mimalloc's TLS DLL_THREAD_DETACH
+        // callback can reclaim thread-local heaps when game worker threads exit.
         // Process is terminating via ExitProcess (LdrShutdownProcess holds the Loader Lock).
         // Perform ONLY lock-free atomic passthrough transitions; never lock, wait, or free.
         g_processExiting.store(true, std::memory_order_release);

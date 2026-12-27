@@ -106,10 +106,42 @@ if(WIN32)
         target_link_libraries(${target_name} PRIVATE kernel32 user32 ${ARG_LIBRARIES})
     endfunction()
 
+    # ---- Static mimalloc v3.7.3 (single-TU amalgamated static.c, portable SSE4.2 baseline) ----
+    add_library(mimalloc_static STATIC
+        third_party/mimalloc/src/static.c
+    )
+    target_include_directories(mimalloc_static PUBLIC
+        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/mimalloc/include"
+    )
+    target_compile_definitions(mimalloc_static PRIVATE
+        MI_STATIC_LIB=1
+        MI_WIN_NOREDIRECT=1
+        MI_SKIP_COLLECT_ON_EXIT=1
+        MI_STAT=0
+        MI_SECURE=0
+        WIN32_LEAN_AND_MEAN
+        NDEBUG
+    )
+    target_compile_options(mimalloc_static PRIVATE
+        -O3
+        -msse4.2
+        -mpopcnt
+        -mbmi
+        -mbmi2
+        -mlzcnt
+        -ffunction-sections
+        -fdata-sections
+        -Wno-unused-function
+        -Wno-unused-parameter
+        -Wno-unused-variable
+        -Wno-sign-compare
+    )
+
     # ---- Global Host DLL (exe domain: DX11 + DX12) ----
     # To add a new Global optimization, drop a module under modules/global/ and list its .cpp here.
     set(GLOBAL_MODULE_SOURCES
         hosts/GlobalHost.cpp
+        modules/global/allocator_fast/AllocatorFastModule.cpp
         modules/global/sync_fix/SyncFixModule.cpp
         modules/global/save_list/SaveListModule.cpp
         modules/global/mod_query/ModQueryModule.cpp
@@ -128,6 +160,7 @@ if(WIN32)
         CIV6_PLUGIN_GLOBAL
         "Civ6 Linux/Proton Performance Patch - Global Host (Civ6DllLoader)"
         SOURCES ${GLOBAL_MODULE_SOURCES}
+        LIBRARIES mimalloc_static psapi advapi32 bcrypt
     )
 
     # ---- GameCore Host DLL (GameCore_XP2 domain) ----
@@ -364,4 +397,9 @@ else()
     target_include_directories(test_world_congress_fix PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     target_compile_options(test_world_congress_fix PRIVATE ${HOST_TEST_FLAGS})
     add_test(NAME gamecore_world_congress_fix COMMAND test_world_congress_fix)
+
+    add_executable(test_allocator_fast tests/test_allocator_fast.cpp)
+    target_include_directories(test_allocator_fast PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_options(test_allocator_fast PRIVATE ${HOST_TEST_FLAGS})
+    add_test(NAME global_allocator_fast COMMAND test_allocator_fast)
 endif()

@@ -324,6 +324,10 @@ local kCheckSpecs = {
       en = "RenderPoolFast — GPU Pool Pre-Alloc", zh = "RenderPoolFast — 渲染上传池预分配",
       tipEn = "Pre-allocates DX12 transient GPU upload chunks and DX11/DX12 UpdateSubresource staging pools.",
       tipZh = "预分配 DX12 瞬态上传池与 DX11/DX12 资源更新缓冲，减少帧中动态扩容卡顿。" },
+    { id = "ChkAllocatorFast", section = "AllocatorFast", key = "Enable", def = true, safe = true,
+      en = "AllocatorFast — mimalloc v3 Heap", zh = "AllocatorFast — mimalloc v3 内存分配器",
+      tipEn = "Process-wide mimalloc v3 heap hook on ucrtbase.dll. Eliminates Wine/Proton ntdll heap contention during parallel AI jobs and cuts RAM usage.",
+      tipZh = "在 ucrtbase.dll 上启用全局 mimalloc v3 分配器，消除 Wine/Proton 多线程堆锁竞争并降低内存占用。" },
 
     -- GameCore modules
     { id = "ChkGreatWorks", section = "GreatWorks", key = "Enable", def = true, safe = true,

@@ -13,6 +13,7 @@
 #include "../../../core/Module.h"
 #include "../../../core/Platform.h"
 #include "../../../core/Telemetry.h"
+#include "../allocator_fast/AllocatorFastApi.h"
 #include "EngineTargets.h"
 
 #include <cstdio>
@@ -76,9 +77,12 @@ static void __fastcall Detour_EosTick() {
 }
 
 static DWORD __fastcall Detour_TbbWorker(void* arg) {
-    if (!g_exiting && g_pCoreMask != 0) {
-        SetThreadAffinityMask(GetCurrentThread(), static_cast<DWORD_PTR>(g_pCoreMask));
-        InterlockedIncrement(&g_tbbWorkersPinned);
+    if (!g_exiting) {
+        civ6perf::allocator_fast::NotifyThreadpoolWorker();
+        if (g_pCoreMask != 0) {
+            SetThreadAffinityMask(GetCurrentThread(), static_cast<DWORD_PTR>(g_pCoreMask));
+            InterlockedIncrement(&g_tbbWorkersPinned);
+        }
     }
     return g_origTbbWorker(arg);
 }

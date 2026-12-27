@@ -85,7 +85,7 @@
                             Anchor="L,T" Offset="12,264" Size="364,24" States="8" FontSize="16"
                             TextOffset="-8,0" String="SqliteFast" />
 
-                <!-- Right column (5 modules) -->
+                <!-- Right column (6 modules) -->
                 <GridButton ID="ChkLoadFast" Style="CheckBoxControl"
                             Anchor="L,T" Offset="404,54" Size="364,24" States="8" FontSize="16"
                             TextOffset="-8,0" String="LoadFast" />
@@ -101,6 +101,9 @@
                 <GridButton ID="ChkRenderPoolFast" Style="CheckBoxControl"
                             Anchor="L,T" Offset="404,222" Size="364,24" States="8" FontSize="16"
                             TextOffset="-8,0" String="RenderPoolFast" />
+                <GridButton ID="ChkAllocatorFast" Style="CheckBoxControl"
+                            Anchor="L,T" Offset="404,264" Size="364,24" States="8" FontSize="16"
+                            TextOffset="-8,0" String="AllocatorFast" />
 
                 <Label ID="GlobalTabHint" Style="FontNormal16" FontStyle="Stroke"
                        Anchor="C,T" Offset="0,316" WrapWidth="740" Align="Center"
