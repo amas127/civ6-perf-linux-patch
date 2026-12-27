@@ -63,6 +63,7 @@ static FnTrackedMapErase g_fnTrackedMapErase = nullptr;
 static FnAddTrackedSubject g_fnAddTrackedSubject = nullptr;
 static FnCheckApplyEffects g_fnCheckApplyEffects = nullptr;
 
+static std::atomic<bool> g_active{false};
 static std::atomic<bool> g_reqSetMismatch{false};
 static std::atomic<int> g_verifyLeft{0};
 
@@ -96,7 +97,8 @@ inline int32_t ReadRequirementStateFast(void* req, bool& wasInline) {
 }
 
 static int32_t __fastcall Detour_TestAll(void* self) {
-    if (g_reqSetMismatch.load(std::memory_order_relaxed)) {
+    if (__builtin_expect(!g_active.load(std::memory_order_relaxed) ||
+                         g_reqSetMismatch.load(std::memory_order_relaxed), 0)) {
         return g_origTestAll(self);
     }
     const auto* base = static_cast<const uint8_t*>(self);
@@ -142,7 +144,8 @@ static int32_t __fastcall Detour_TestAll(void* self) {
 }
 
 static int32_t __fastcall Detour_TestAny(void* self) {
-    if (g_reqSetMismatch.load(std::memory_order_relaxed)) {
+    if (__builtin_expect(!g_active.load(std::memory_order_relaxed) ||
+                         g_reqSetMismatch.load(std::memory_order_relaxed), 0)) {
         return g_origTestAny(self);
     }
     const auto* base = static_cast<const uint8_t*>(self);
@@ -195,6 +198,10 @@ inline bool LiveLessObj(const void* a, const void* b) {
 }
 
 static void __fastcall Detour_UpdateTrackedSubjects(void* self, const void* newSubjectsVec) {
+    if (__builtin_expect(!g_active.load(std::memory_order_relaxed), 0)) {
+        g_origUpdateTrackedSubjects(self, newSubjectsVec);
+        return;
+    }
     auto* base = static_cast<uint8_t*>(self);
     void* def = *reinterpret_cast<void**>(base + kOffDynModDef);
     void* const* defVt = *reinterpret_cast<void* const* const*>(def);
@@ -361,10 +368,12 @@ public:
         if (!reqAllHooked && !reqAnyHooked && !utsHooked) {
             return ModuleStatus::Yielded;
         }
+        g_active.store(true, std::memory_order_release);
         return ModuleStatus::Active;
     }
 
     void Shutdown(ModuleContext& /*ctx*/) override {
+        g_active.store(false, std::memory_order_release);
         if (!g_log) return;
         const uint64_t rAll = g_stats.testAllCalls.load(std::memory_order_relaxed);
         const uint64_t rAny = g_stats.testAnyCalls.load(std::memory_order_relaxed);
@@ -390,6 +399,10 @@ public:
             static_cast<unsigned long long>(g_stats.utsRemoved.load(std::memory_order_relaxed)),
             static_cast<unsigned long long>(g_stats.utsReqSetFallbacks.load(std::memory_order_relaxed)),
             static_cast<unsigned long long>(g_stats.utsReentrantFallbacks.load(std::memory_order_relaxed)));
+    }
+
+    void OnProcessExit() noexcept override {
+        g_active.store(false, std::memory_order_relaxed);
     }
 
 private:

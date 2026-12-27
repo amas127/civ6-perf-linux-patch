@@ -73,6 +73,7 @@ static constexpr size_t kOffPlayerTechs    = 0x718;
 
 static Logger* g_log = nullptr;
 static bool g_cfgEnable = true;
+static std::atomic<bool> g_active{false};
 
 static FnGetDefs      g_getValidTerrains = nullptr;
 static FnGetDefs      g_getTerrains = nullptr;
@@ -310,7 +311,8 @@ static uint8_t __fastcall FastCheckValidTerrain(const uint8_t* callerRbp,
     const int32_t playerId = *reinterpret_cast<const int32_t*>(callerRbp + 0x77);
 
     const PtrVec* vtRows = g_getValidTerrains();
-    if (!EnsureTableBuilt<true>(g_vtTable, g_vtScratch, vtRows)) {
+    if (__builtin_expect(!g_active.load(std::memory_order_relaxed), 0) ||
+        !EnsureTableBuilt<true>(g_vtTable, g_vtScratch, vtRows)) {
         return FallbackScanValidTerrain(vtRows, builder, plot, impId, playerId, plotTerrain, impDef);
     }
 
@@ -358,6 +360,9 @@ static uint8_t __fastcall FastCheckValidTerrain(const uint8_t* callerRbp,
 
 static uint8_t __fastcall Detour_ValidFeature(void* builder, int32_t playerId,
                                               int32_t impId, int32_t featId) {
+    if (__builtin_expect(!g_active.load(std::memory_order_relaxed), 0)) {
+        return g_origValidFeature(builder, playerId, impId, featId);
+    }
     // Match vanilla upfront validation (0x25dc11..0x25dc46)
     if (!g_find18(g_getFeatures(), static_cast<uint32_t>(featId))) {
         return 0;
@@ -513,6 +518,7 @@ public:
             return ModuleStatus::Yielded;
         }
 
+        g_active.store(true, std::memory_order_release);
         char buf[96];
         snprintf(buf, sizeof buf, "active (ValidTerrains=%s, ValidFeatures=%s)",
                  g_vtPatched ? "indexed" : "off", okVf ? "indexed" : "off");
@@ -521,6 +527,7 @@ public:
     }
 
     void Shutdown(ModuleContext& ctx) override {
+        g_active.store(false, std::memory_order_release);
         if (g_vtPatched && g_vtPatchAddr) {
             if (ctx.mux) ctx.mux->RevertPatch(g_vtPatchAddr);
             g_vtPatched = false;
@@ -529,6 +536,10 @@ public:
             g_log->ModuleSay(kMod, "summary: validTerrainRules=%u validFeatureRules=%u",
                              g_vtTable.ruleCount, g_vfTable.ruleCount);
         }
+    }
+
+    void OnProcessExit() noexcept override {
+        g_active.store(false, std::memory_order_relaxed);
     }
 };
 

@@ -191,6 +191,10 @@ public:
                              static_cast<unsigned long long>(mm));
         }
     }
+
+    void OnProcessExit() noexcept override {
+        g_active.store(false, std::memory_order_relaxed);
+    }
 };
 
 REGISTER_GAMECORE_PERF_MODULE(DefFindFastModule);

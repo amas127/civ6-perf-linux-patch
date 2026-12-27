@@ -89,6 +89,7 @@ static bool g_indexedActive = false;
 
 static SRWLOCK g_indexLock = SRWLOCK_INIT;
 static CityPlotIndex g_cityIndex{};
+static std::atomic<bool> g_active{false};
 static std::atomic<bool> g_indexBuiltFast{false};
 static std::atomic<uint64_t> g_idxFastHits{0};
 static std::atomic<uint64_t> g_idxRebuilds{0};
@@ -201,6 +202,9 @@ static void VerifyPlot(void* cityPlots, const PlotKey* key, int index, bool filt
 }
 
 static long long __fastcall Fast_GetPurchasedPlots(void* cityPlots, const void* keyp, void* vecp, const void* plot) {
+    if (__builtin_expect(!g_active.load(std::memory_order_relaxed), 0)) {
+        return g_gpp ? g_gpp(cityPlots, keyp, vecp) : 0;
+    }
     const uint64_t t0 = Clock::Rdtsc();
     GameVec* vec = static_cast<GameVec*>(vecp);
     const PlotKey* key = static_cast<const PlotKey*>(keyp);
@@ -254,7 +258,7 @@ static long long __fastcall Fast_GetPurchasedPlots(void* cityPlots, const void* 
 
 static void* __fastcall Detour_EditCityAttrs(void* plot) {
     void* attr = g_origEditCityAttrs(plot);
-    if (g_indexBuiltFast.load(std::memory_order_acquire)) {
+    if (g_active.load(std::memory_order_relaxed) && g_indexBuiltFast.load(std::memory_order_acquire)) {
         AcquireSRWLockExclusive(&g_indexLock);
         g_cityIndex.MarkPlotDirtyPtr(plot, kPlotStride);
         ReleaseSRWLockExclusive(&g_indexLock);
@@ -264,7 +268,7 @@ static void* __fastcall Detour_EditCityAttrs(void* plot) {
 
 static void __fastcall Detour_ClearCityAttrs(void* plot) {
     g_origClearCityAttrs(plot);
-    if (g_indexBuiltFast.load(std::memory_order_acquire)) {
+    if (g_active.load(std::memory_order_relaxed) && g_indexBuiltFast.load(std::memory_order_acquire)) {
         AcquireSRWLockExclusive(&g_indexLock);
         g_cityIndex.MarkPlotDirtyPtr(plot, kPlotStride);
         ReleaseSRWLockExclusive(&g_indexLock);
@@ -272,24 +276,30 @@ static void __fastcall Detour_ClearCityAttrs(void* plot) {
 }
 
 static void __fastcall Detour_ClearAttrPool(void* self) {
-    AcquireSRWLockExclusive(&g_indexLock);
-    g_cityIndex.Invalidate();
-    g_indexBuiltFast.store(false, std::memory_order_release);
-    ReleaseSRWLockExclusive(&g_indexLock);
+    if (g_active.load(std::memory_order_relaxed)) {
+        AcquireSRWLockExclusive(&g_indexLock);
+        g_cityIndex.Invalidate();
+        g_indexBuiltFast.store(false, std::memory_order_release);
+        ReleaseSRWLockExclusive(&g_indexLock);
+    }
     g_origClearAttrPool(self);
 }
 
 static bool __fastcall Detour_InitAttrPool(void* self) {
     const bool r = g_origInitAttrPool(self);
-    AcquireSRWLockExclusive(&g_indexLock);
-    g_cityIndex.Invalidate();
-    g_indexBuiltFast.store(false, std::memory_order_release);
-    ReleaseSRWLockExclusive(&g_indexLock);
+    if (g_active.load(std::memory_order_relaxed)) {
+        AcquireSRWLockExclusive(&g_indexLock);
+        g_cityIndex.Invalidate();
+        g_indexBuiltFast.store(false, std::memory_order_release);
+        ReleaseSRWLockExclusive(&g_indexLock);
+    }
     return r;
 }
 
 static long long __fastcall Detour_GetPurchasedPlots(void* cityPlots, const void* keyPtr, void* vecPtr) {
-    if (!cityPlots || !keyPtr || !vecPtr) return g_origGpp(cityPlots, keyPtr, vecPtr);
+    if (__builtin_expect(!g_active.load(std::memory_order_relaxed) || !cityPlots || !keyPtr || !vecPtr, 0)) {
+        return g_origGpp(cityPlots, keyPtr, vecPtr);
+    }
     GameVec* vec = static_cast<GameVec*>(vecPtr);
     const char* map = *reinterpret_cast<const char* const*>(static_cast<const char*>(cityPlots) + kOffCityPlotsMap);
     if (!map) return g_origGpp(cityPlots, keyPtr, vecPtr);
@@ -666,11 +676,15 @@ public:
             }
         }
 
+        if (g_plotPatched || g_gppHooked) {
+            g_active.store(true, std::memory_order_release);
+        }
         detail = "PlotChanged=" + plotState + ", GetPurchasedPlots=" + gppState;
         return (g_plotPatched || g_gppHooked) ? ModuleStatus::Active : ModuleStatus::Yielded;
     }
 
     void Shutdown(ModuleContext& ctx) override {
+        g_active.store(false, std::memory_order_release);
         RemovePlotCallSitePatch(ctx);
         t_plotBatch.Flush(g_stripes, kPlotCalls, kPlotTicks, kPlotMatched);
         AcquireSRWLockExclusive(&g_turnLock);
@@ -694,6 +708,10 @@ public:
         g_gppHooked = false;
         g_origGpp = nullptr;
         g_gpp = nullptr;
+    }
+
+    void OnProcessExit() noexcept override {
+        g_active.store(false, std::memory_order_relaxed);
     }
 
 private:

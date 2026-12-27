@@ -9,6 +9,7 @@
 #include "core/Module.h"
 #include "../GameCoreTargets.h"
 
+#include <atomic>
 #include <string>
 
 namespace civ6perf::gamecore {
@@ -28,6 +29,7 @@ typedef void*(__fastcall* FnEditPlayer)(int32_t playerId);
 static constexpr const char* kMod = "BuildingYields";
 
 static bool g_cfgEnable = true;
+static std::atomic<bool> g_active{false};
 static FnEditPlayer g_editPlayer = nullptr;
 static FnFindUpdateChange g_origFuc = nullptr;
 static FnFindUpdateChange g_origFucCs = nullptr;
@@ -35,7 +37,9 @@ static FnFindUpdateChange g_origFucCs = nullptr;
 template <size_t kModsOff, size_t kCountOff>
 static inline BuildingYieldMod* FastFindUpdateChangeImpl(void* self, int32_t buildingType, int32_t yieldType,
                                                          FnFindUpdateChange origFn) {
-    if (!self || !g_editPlayer) return origFn(self, buildingType, yieldType);
+    if (__builtin_expect(!g_active.load(std::memory_order_relaxed) || !self || !g_editPlayer, 0)) {
+        return origFn(self, buildingType, yieldType);
+    }
     const char* s = static_cast<const char*>(self);
     BuildingYieldMod* begin = *reinterpret_cast<BuildingYieldMod* const*>(s + kModsOff);
     const uint32_t count = *reinterpret_cast<const uint32_t*>(s + kCountOff);
@@ -128,10 +132,12 @@ public:
         }
 
         if (hookedMain && hookedCs) {
+            g_active.store(true, std::memory_order_release);
             detail = "active (buildings + citystates)";
             return ModuleStatus::Active;
         }
         if (hookedMain || hookedCs) {
+            g_active.store(true, std::memory_order_release);
             detail = hookedMain ? "active (buildings only)" : "active (citystates only)";
             return ModuleStatus::Active;
         }
@@ -140,9 +146,14 @@ public:
     }
 
     void Shutdown(ModuleContext& /*ctx*/) override {
+        g_active.store(false, std::memory_order_release);
         g_origFuc = nullptr;
         g_origFucCs = nullptr;
         g_editPlayer = nullptr;
+    }
+
+    void OnProcessExit() noexcept override {
+        g_active.store(false, std::memory_order_relaxed);
     }
 
 private:

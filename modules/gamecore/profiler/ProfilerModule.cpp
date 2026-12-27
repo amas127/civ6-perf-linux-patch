@@ -33,6 +33,7 @@ static constexpr const char* kMod = "Profiler";
 static constexpr bool kDefaultProfilerEnable = (CIV6PERF_PROFILER_DEFAULT_ENABLE != 0);
 
 static Logger* g_log = nullptr;
+static std::atomic<bool> g_active{false};
 static void* g_orig[kProbeCount] = {};
 static ProfilerAggregator<kProbeCount> g_agg{};
 static std::atomic<uint64_t> g_turnCount{0};
@@ -63,6 +64,9 @@ static void LogHotspotTable(const char* header, const HotspotEntry* rows, size_t
 
 template <size_t Idx>
 static uintptr_t __fastcall GenericThunk(uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d) {
+    if (__builtin_expect(!g_active.load(std::memory_order_relaxed), 0)) {
+        return reinterpret_cast<FnGeneric>(g_orig[Idx])(a, b, c, d);
+    }
     const int64_t t0 = Clock::Now();
     const uintptr_t ret = reinterpret_cast<FnGeneric>(g_orig[Idx])(a, b, c, d);
     const int64_t dt = Clock::Now() - t0;
@@ -84,6 +88,9 @@ static uintptr_t __fastcall GenericThunk(uintptr_t a, uintptr_t b, uintptr_t c, 
 
 template <size_t Idx>
 static bool __fastcall PathThunk(void* self, int a, int b, int c, int d, int e, bool f) {
+    if (__builtin_expect(!g_active.load(std::memory_order_relaxed), 0)) {
+        return reinterpret_cast<FnGeneratePath>(g_orig[Idx])(self, a, b, c, d, e, f);
+    }
     const int64_t t0 = Clock::Now();
     const bool ret = reinterpret_cast<FnGeneratePath>(g_orig[Idx])(self, a, b, c, d, e, f);
     const int64_t dt = Clock::Now() - t0;
@@ -173,6 +180,9 @@ public:
                 ++yielded;
             }
         }
+        if (installed > 0) {
+            g_active.store(true, std::memory_order_release);
+        }
         char buf[160];
         snprintf(buf, sizeof buf, "active (%zu probes hooked, %zu yielded to optimizers, Groups=%s)",
                  installed, yielded, g_cfgGroups);
@@ -181,6 +191,7 @@ public:
     }
 
     void Shutdown(ModuleContext& /*ctx*/) override {
+        g_active.store(false, std::memory_order_release);
         if (!g_log) return;
         HotspotEntry top[kProbeCount];
         const size_t limit = static_cast<size_t>(g_cfgTopN > 0 ? g_cfgTopN : 10);
@@ -191,6 +202,10 @@ public:
                      static_cast<unsigned long long>(g_turnCount.load(std::memory_order_relaxed)));
             LogHotspotTable(hdr, top, n, true);
         }
+    }
+
+    void OnProcessExit() noexcept override {
+        g_active.store(false, std::memory_order_relaxed);
     }
 
 private:

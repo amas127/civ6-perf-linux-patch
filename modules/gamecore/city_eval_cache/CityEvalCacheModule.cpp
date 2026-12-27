@@ -1241,6 +1241,10 @@ public:
         logOne("DistProdCost",     g_stats.distProdCost);
         logOne("CityHousing",      g_stats.cityHousing);
     }
+
+    void OnProcessExit() noexcept override {
+        g_active.store(false, std::memory_order_relaxed);
+    }
 };
 
 REGISTER_GAMECORE_PERF_MODULE(CityEvalCacheModule);

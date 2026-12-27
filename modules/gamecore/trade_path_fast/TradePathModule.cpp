@@ -833,6 +833,10 @@ public:
         logOne("ComputeMovesLeft", g_stats.movesLeft);
         logOne("GetCost",          g_stats.getCost);
     }
+
+    void OnProcessExit() noexcept override {
+        g_active.store(false, std::memory_order_relaxed);
+    }
 };
 
 REGISTER_GAMECORE_PERF_MODULE(TradePathFastModule);

@@ -58,6 +58,7 @@ static void* const volatile* g_ppCurrentGame = nullptr;
 static bool g_cfgEnable = true;
 static bool g_cfgFastKnapsack = true;
 static int g_cfgVerify = 0;
+static std::atomic<bool> g_active{false};
 
 static std::atomic<int64_t> g_verifyRemaining{0};
 static std::atomic<uint64_t> g_knapsackFast{0};
@@ -169,7 +170,7 @@ static EastlVecInt* __fastcall Detour_KnapsackLambda(void* lambdaCtx, EastlVecIn
                                                      uint32_t capacity) {
     using namespace civ6perf::great_works;
 
-    if (__builtin_expect(!lambdaCtx || !outVec || !weightsVec || !valuesVec, 0)) {
+    if (__builtin_expect(!g_active.load(std::memory_order_relaxed) || !lambdaCtx || !outVec || !weightsVec || !valuesVec, 0)) {
         return g_origKnapsack(lambdaCtx, outVec, weightsVec, valuesVec, capacity);
     }
 
@@ -271,6 +272,10 @@ static EastlVecInt* __fastcall Detour_KnapsackLambda(void* lambdaCtx, EastlVecIn
 }
 
 static void __fastcall Detour_Execute(void* job, unsigned threadIndex) {
+    if (__builtin_expect(!g_active.load(std::memory_order_relaxed), 0)) {
+        g_origExecute(job, threadIndex);
+        return;
+    }
     char* self = static_cast<char*>(job);
     const void* player = *reinterpret_cast<void* const*>(self + kOffJobPlayer);
     const int turn = ReadCurrentTurn(g_ppCurrentGame);
@@ -375,6 +380,7 @@ public:
                 reinterpret_cast<void**>(&g_origKnapsack), kMod, &reason);
         }
 
+        g_active.store(true, std::memory_order_release);
         char buf[128];
         snprintf(buf, sizeof buf, "active (%s, FastKnapsack=%s, Verify=%d)",
                  g_ppCurrentGame ? "turn numbers verified" : "turn numbers unverified",
@@ -384,6 +390,7 @@ public:
     }
 
     void Shutdown(ModuleContext& /*ctx*/) override {
+        g_active.store(false, std::memory_order_release);
         AcquireSRWLockExclusive(&g_statsLock);
         FlushTurnLocked();
         ReleaseSRWLockExclusive(&g_statsLock);
@@ -405,6 +412,10 @@ public:
         g_eastlVecResize = nullptr;
         g_eastlDealloc = nullptr;
         g_ppCurrentGame = nullptr;
+    }
+
+    void OnProcessExit() noexcept override {
+        g_active.store(false, std::memory_order_relaxed);
     }
 };
 

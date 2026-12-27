@@ -85,6 +85,7 @@ static InstanceRegistry<1024> g_registry{};
 static ZocCachePool<16>       g_zocPool{};
 static DWORD                  g_zocTlsIndex = TLS_OUT_OF_INDEXES;
 static bool                   g_fastTebTls = false;
+static std::atomic<bool>      g_active{false};
 static std::atomic<int32_t>   g_activeZocSearches{0};
 static std::atomic<int64_t>   g_verifyRemaining{0};
 
@@ -143,7 +144,7 @@ struct ZocScopeGuard {
     void* prev = nullptr;
 
     ZocScopeGuard(int32_t w, int32_t h) noexcept {
-        if (g_cfgZocCache && g_zocTlsIndex != TLS_OUT_OF_INDEXES) {
+        if (g_active.load(std::memory_order_relaxed) && g_cfgZocCache && g_zocTlsIndex != TLS_OUT_OF_INDEXES) {
             slot = g_zocPool.Acquire(w, h);
             if (slot) {
                 prev = TlsGetValue(g_zocTlsIndex);
@@ -200,6 +201,9 @@ inline bool CheckZocFastNoZoc(ZocSearchCache* zc, const void* toPlot, const ZocM
 
 static uint8_t __fastcall Detour_IsSlowedByZOC0(void* formation, void* arg2, const void* toPlot,
                                                 void* fromPlot, const void* moveInfo) {
+    if (__builtin_expect(!g_active.load(std::memory_order_relaxed), 0)) {
+        return g_origIsSlowed0(formation, arg2, toPlot, fromPlot, moveInfo);
+    }
     if (__builtin_expect(!moveInfo || *(static_cast<const uint8_t*>(moveInfo) + 0x1f0) != 0, 0)) {
         return 0;
     }
@@ -230,6 +234,9 @@ static uint8_t __fastcall Detour_IsSlowedByZOC0(void* formation, void* arg2, con
 
 static uint8_t __fastcall Detour_IsSlowedByZOC1(void* unit, void* arg2, const void* toPlot,
                                                 void* fromPlot) {
+    if (__builtin_expect(!g_active.load(std::memory_order_relaxed), 0)) {
+        return g_origIsSlowed1(unit, arg2, toPlot, fromPlot);
+    }
     if (__builtin_expect(!unit || *(static_cast<const uint8_t*>(unit) + 0x1c8) != 0, 0)) {
         return 0;
     }
@@ -264,6 +271,10 @@ static uint8_t __fastcall Detour_IsSlowedByZOC1(void* unit, void* arg2, const vo
 }
 
 static void __fastcall Detour_CrossingPortal(void* moveRules, void* stepInfo) {
+    if (__builtin_expect(!g_active.load(std::memory_order_relaxed), 0)) {
+        g_origCrossingPortal(moveRules, stepInfo);
+        return;
+    }
     if (__builtin_expect(!stepInfo, 0)) return;
     const auto* si = static_cast<const uint8_t*>(stepInfo);
     const auto* plotA = *reinterpret_cast<const uint8_t* const*>(si + 0x08);
@@ -784,6 +795,7 @@ public:
             if (!okZoc) g_cfgZocCache = false;
         }
 
+        g_active.store(true, std::memory_order_release);
         char buf[160];
         snprintf(buf, sizeof buf, "FastReset=%s FastOpenSet=%s ZocCache=%s (Verify=%d)",
                  g_cfgFastReset ? "on" : "off",
@@ -795,6 +807,7 @@ public:
     }
 
     void Shutdown(ModuleContext& /*ctx*/) override {
+        g_active.store(false, std::memory_order_release);
         g_cfgZocCache = false;
         if (g_zocTlsIndex != TLS_OUT_OF_INDEXES) {
             TlsFree(g_zocTlsIndex);
@@ -824,6 +837,10 @@ public:
             static_cast<unsigned long long>(g_stats.zocMissNoZoc.load(std::memory_order_relaxed)),
             static_cast<unsigned long long>(g_stats.zocMissHasZoc.load(std::memory_order_relaxed)),
             static_cast<unsigned long long>(g_stats.zocMismatches.load(std::memory_order_relaxed)));
+    }
+
+    void OnProcessExit() noexcept override {
+        g_active.store(false, std::memory_order_relaxed);
     }
 };
 
