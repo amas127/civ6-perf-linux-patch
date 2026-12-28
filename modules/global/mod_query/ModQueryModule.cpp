@@ -1,5 +1,6 @@
 // ModQueryModule - Single shared Mods.sqlite lock per UI burst + fast Workshop path compare.
 // Enable=0: disabled; Enable=1: active optimization; Enable=2: measure-only (no lock pin / no fast cmp).
+// Portions derived from bingyang1132/civ6-performance (MIT).
 
 #ifndef CIV6_PLUGIN_GLOBAL
 #define CIV6_PLUGIN_GLOBAL

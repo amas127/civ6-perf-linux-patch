@@ -1,6 +1,7 @@
 // SyncFixModule - O(1) FlatKeyMap side index for FGameSyncManager::Register / Unregister.
 // Eliminates O(N^2) single-bucket hash-chain walks during save loads and late-game turns
 // without altering a single byte of Civ 6's underlying eastl::hash_map or allocator behavior.
+// Portions derived from bingyang1132/civ6-performance (MIT).
 
 #ifndef CIV6_PLUGIN_GLOBAL
 #define CIV6_PLUGIN_GLOBAL

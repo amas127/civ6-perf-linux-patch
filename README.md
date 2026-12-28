@@ -62,3 +62,9 @@ Target binary verification against installed Civ 6 DX11/DX12/GameCore binaries:
 ```bash
 python3 tools/verify_targets.py --game "/path/to/Sid Meier's Civilization VI"
 ```
+
+## License & Attribution
+
+- [MIT License](LICENSE)
+- Portions derived from [bingyang1132/civ6-performance](https://github.com/bingyang1132/civ6-performance) (MIT): SQL/Lua optimizations (`assets/lua_sql/`) and foundational native code and verified binary targets adapted for `SyncFix`, `SaveList`, `ModQuery`, `PlotScan`, `GreatWorks`, and `BuildingYields`.
+- Built for [Civ6DllLoader](https://github.com/sociometry/Civ6DllLoader) by sociometry.

@@ -1,5 +1,6 @@
 // PlotScanModule - Eliminates full-map plot scans in CityHasResourceTypeImproved::OnPlotChanged
 // and accelerates all 23 callers of Map::CityPlots::GetPurchasedPlots via stateless direct scan.
+// Portions (FastPlotChangedRequirement and target contracts) derived from bingyang1132/civ6-performance (MIT).
 
 #ifndef CIV6_PLUGIN_GAMECORE
 #define CIV6_PLUGIN_GAMECORE

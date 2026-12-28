@@ -1,6 +1,7 @@
 // BuildingYieldsModule - Accelerates City::Buildings::FindUpdateChange (0x10aa90) and
 // City::Buildings::FindUpdateChangeCityStates (0x10ab40) via yield-first filtering and
 // hoisted player building-replacement table lookup (100% pointer-identical to vanilla).
+// Portions (FindUpdateChange optimization and target contracts) derived from bingyang1132/civ6-performance (MIT).
 
 #ifndef CIV6_PLUGIN_GAMECORE
 #define CIV6_PLUGIN_GAMECORE

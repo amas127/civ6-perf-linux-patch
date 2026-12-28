@@ -1,6 +1,7 @@
 // SaveListModule - Buffered read-ahead for Civ 6 FileIStream reads:
 //   1. Save-header enumeration (ReadHeader, 64 KiB single-header scope): eliminates
 //      Load/Save screen freezes (7,700+ tiny ReadFile calls per save -> ~3 disk reads).
+//      (Portions derived from bingyang1132/civ6-performance, MIT.)
 //   2. Full FileIStream::Read read-ahead (StreamReadAhead, 8-slot x 128 KiB LRU pool):
 //      strictly scoped to Serialization::FileIStream::Read on read-only disk handles
 //      (full .Civ6Save unserialization during GAMECORE_UNSERIALIZE_GAMESTATE), never

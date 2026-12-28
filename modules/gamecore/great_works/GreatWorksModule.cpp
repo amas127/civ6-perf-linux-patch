@@ -1,6 +1,7 @@
 // GreatWorksModule - Skips AI::CultureAi_GreatWorks::Execute search for human players.
 // Still runs CalculateGreatWorkValues(this) and sets done flag [this+0x30]=1 identically
 // to vanilla's single exit path. AI players run untouched.
+// Portions (SkipHumanGreatWorks and target contracts) derived from bingyang1132/civ6-performance (MIT).
 
 #ifndef CIV6_PLUGIN_GAMECORE
 #define CIV6_PLUGIN_GAMECORE
