@@ -47,14 +47,14 @@ typedef int32_t(__fastcall* FnCfgPlayerGetId)(const void* cfgPlayer);
 static constexpr const char* kMod = "CoreLookupFast";
 
 // Verified struct offsets from GameCore_XP2_FinalRelease.dll disassembly & symdb AOBs:
-static constexpr size_t   kOffCoastalBegin     = 0x38;
-static constexpr size_t   kOffCoastalEnd       = 0x40;
+static constexpr size_t   kOffCoastalBegin     = civ6_xp2_abi::lowland::kVecBegin;
+static constexpr size_t   kOffCoastalEnd       = civ6_xp2_abi::lowland::kVecEnd;
 static constexpr size_t   kOffTechNodesBegin   = 0xb8;
 static constexpr size_t   kOffTechNodesEnd     = 0xc0;
-static constexpr size_t   kOffPlayerTechArr    = 0x138;
-static constexpr size_t   kOffPlayerTechCount  = 0x148;
-static constexpr size_t   kOffPlayerCivicArr   = 0x358;
-static constexpr size_t   kOffPlayerCivicCount = 0x368;
+static constexpr size_t   kOffPlayerTechArr    = civ6_xp2_abi::player::kHasTechArr;
+static constexpr size_t   kOffPlayerTechCount  = civ6_xp2_abi::player::kHasTechCount;
+static constexpr size_t   kOffPlayerCivicArr   = civ6_xp2_abi::player::kHasCivicArr;
+static constexpr size_t   kOffPlayerCivicCount = civ6_xp2_abi::player::kHasCivicCount;
 static constexpr uint32_t kMaxDirectCivicCount = 0x800u;  // Types::GetIndex_8 direct-index bound (<= 0x7ff)
 static constexpr size_t   kOffCfgVariantMap    = 0x10;
 

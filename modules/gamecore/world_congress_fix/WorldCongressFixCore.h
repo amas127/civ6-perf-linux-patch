@@ -30,23 +30,24 @@
 //
 // Zero behavior change on any non-crashing resolution; AffectsSavedGames=0.
 
+#include "civ6_xp2_abi/GameCoreXP2Abi.h"
 #include <cstddef>
 #include <cstdint>
 
 namespace civ6perf::world_congress_fix {
 
-static constexpr size_t kMaxPlayers               = 64;
-static constexpr size_t kOffResChoices            = 0x04;   // int32_t[64]
-static constexpr size_t kOffResVotes              = 0x104;  // int32_t[64]
-static constexpr size_t kOffResWinPlayer          = 0x204;  // int32_t
-static constexpr size_t kOffResTargetPtr          = 0x208;  // ResolutionTarget*
-static constexpr size_t kOffGovChoices            = 0x0c;   // int32_t[64]
-static constexpr size_t kOffGovTargets            = 0x110;  // Types::Vector<int32_t>[64] (stride 24B)
-static constexpr size_t kGovTargetStride          = 24;
-static constexpr size_t kOffVecSize               = 16;     // uint32_t size inside 24B Types::Vector
-static constexpr size_t kResTargetVtblGetChosen   = 43;     // vt[43] (+0x158) GetChosenTargetIndices
-static constexpr size_t kOffPmAliveBegin          = 0xfa0;  // Player::Manager alive major IDs begin
-static constexpr size_t kOffPmAliveEnd            = 0xfa8;  // Player::Manager alive major IDs end
+static constexpr size_t kMaxPlayers               = civ6_xp2_abi::congress::kMaxPlayers;
+static constexpr size_t kOffResChoices            = civ6_xp2_abi::congress::kResChoices;
+static constexpr size_t kOffResVotes              = civ6_xp2_abi::congress::kResVotes;
+static constexpr size_t kOffResWinPlayer          = civ6_xp2_abi::congress::kResWinPlayer;
+static constexpr size_t kOffResTargetPtr          = civ6_xp2_abi::congress::kResTargetPtr;
+static constexpr size_t kOffGovChoices            = civ6_xp2_abi::congress::kTargetChosenArr;
+static constexpr size_t kOffGovTargets            = civ6_xp2_abi::congress::kTargetPossBase;
+static constexpr size_t kGovTargetStride          = civ6_xp2_abi::congress::kTargetPossStride;
+static constexpr size_t kOffVecSize               = offsetof(civ6_xp2_abi::TypesVecHeader, size);
+static constexpr size_t kResTargetVtblGetChosen   = civ6_xp2_abi::congress::kVtblGetChosenSlot;
+static constexpr size_t kOffPmAliveBegin          = civ6_xp2_abi::congress::kPmAliveBegin;
+static constexpr size_t kOffPmAliveEnd            = civ6_xp2_abi::congress::kPmAliveEnd;
 
 // Returns true iff m_aPossibleTargets[playerId] is non-null and non-empty.
 inline bool HasPossibleTargets(const void* targetObj, size_t playerId) noexcept {

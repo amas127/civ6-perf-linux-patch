@@ -42,6 +42,10 @@ static bool g_cfgEnable = kDefaultProfilerEnable;
 static char g_cfgGroups[128] = "turn,ai,aijob,effects,path,lua";
 static int g_cfgTopN = 20;
 static bool g_cfgLogEveryTurn = kDefaultProfilerEnable;
+// Civ6DllLoader's HookAPI has no runtime RemoveHook/UninstallHook entry; setting
+// [Profiler] YieldAiControlHooks=1 skips the 12 kProbeFlagAiControl probes at load
+// time so [Profiler] Enable=1 co-exists with civ6-rules regardless of DLL load order.
+static bool g_cfgYieldAiControlHooks = false;
 static double g_ticksToMs = 0.0;
 
 static void LogHotspotTable(const char* header, const HotspotEntry* rows, size_t n, bool showMax) {
@@ -134,6 +138,8 @@ public:
         if (g_cfgTopN > static_cast<int>(kProbeCount)) g_cfgTopN = static_cast<int>(kProbeCount);
         g_cfgLogEveryTurn = cfg.GetBool(kMod, "LogEveryTurn", kDefaultProfilerEnable, &w);
         if (!w.empty()) { log.ModuleSay(kMod, "config warning: %s", w.c_str()); w.clear(); }
+        g_cfgYieldAiControlHooks = cfg.GetBool(kMod, "YieldAiControlHooks", false, &w);
+        if (!w.empty()) { log.ModuleSay(kMod, "config warning: %s", w.c_str()); w.clear(); }
     }
 
     bool IsEnabled() const override { return g_cfgEnable; }
@@ -147,6 +153,7 @@ public:
         for (size_t i = 0; i < kProbeCount; ++i) {
             eligible_[i] = false;
             if (!MatchesGroup(g_cfgGroups, kProbes[i].group)) continue;
+            if (ShouldSkipProbeForYield(kProbes[i].flags, g_cfgYieldAiControlHooks)) continue;
             const uint8_t* p = ctx.image.Ptr(kProbes[i].rva, kProbes[i].prologueLen);
             if (p && PrologueUsable(p, kProbes[i].prologue, kProbes[i].prologueLen)) {
                 eligible_[i] = true;
@@ -169,7 +176,12 @@ public:
 
         size_t installed = 0;
         size_t yielded = 0;
+        size_t yieldedAiControl = 0;
         for (size_t i = 0; i < kProbeCount; ++i) {
+            if (ShouldSkipProbeForYield(kProbes[i].flags, g_cfgYieldAiControlHooks)) {
+                if (MatchesGroup(g_cfgGroups, kProbes[i].group)) ++yieldedAiControl;
+                continue;
+            }
             if (!eligible_[i]) continue;
             void* detour = GetDetourTableEntry(i, std::make_index_sequence<kProbeCount>{});
             if (!detour) continue;
@@ -183,9 +195,15 @@ public:
         if (installed > 0) {
             g_active.store(true, std::memory_order_release);
         }
-        char buf[160];
-        snprintf(buf, sizeof buf, "active (%zu probes hooked, %zu yielded to optimizers, Groups=%s)",
-                 installed, yielded, g_cfgGroups);
+        char buf[192];
+        if (yieldedAiControl > 0) {
+            snprintf(buf, sizeof buf,
+                     "active (%zu probes hooked, %zu yielded to optimizers, %zu AI-control yielded, Groups=%s)",
+                     installed, yielded, yieldedAiControl, g_cfgGroups);
+        } else {
+            snprintf(buf, sizeof buf, "active (%zu probes hooked, %zu yielded to optimizers, Groups=%s)",
+                     installed, yielded, g_cfgGroups);
+        }
         detail = buf;
         return installed > 0 ? ModuleStatus::Active : ModuleStatus::Yielded;
     }

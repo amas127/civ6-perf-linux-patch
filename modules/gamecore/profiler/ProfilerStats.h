@@ -13,9 +13,14 @@
 
 namespace civ6perf::profiler {
 
-inline constexpr uint32_t kProbeFlagNone    = 0;
-inline constexpr uint32_t kProbeFlagTurnEnd = 1u << 0;
-inline constexpr uint32_t kProbeFlagPathSig = 1u << 1;
+inline constexpr uint32_t kProbeFlagNone      = 0;
+inline constexpr uint32_t kProbeFlagTurnEnd   = 1u << 0;
+inline constexpr uint32_t kProbeFlagPathSig   = 1u << 1;
+inline constexpr uint32_t kProbeFlagAiControl = 1u << 2;
+
+inline constexpr bool ShouldSkipProbeForYield(uint32_t flags, bool yieldAiControl) noexcept {
+    return yieldAiControl && ((flags & kProbeFlagAiControl) != 0u);
+}
 
 // Case-insensitive CSV group matcher (supports "*", "all", whitespace around commas).
 inline bool MatchesGroup(const char* csv, const char* group) {

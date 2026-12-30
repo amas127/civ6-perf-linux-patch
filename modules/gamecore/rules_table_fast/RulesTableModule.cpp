@@ -273,13 +273,13 @@ static int32_t __fastcall Detour_GetAmenitiesFromEntertainment(void* growth) {
     }
 
     auto* const thisCity = *reinterpret_cast<uint8_t* const*>(growth);
-    const int32_t playerId = *reinterpret_cast<const int32_t*>(thisCity + 0xd8);
+    const int32_t playerId = *reinterpret_cast<const int32_t*>(thisCity + civ6_xp2_abi::city::kOwner);
     auto* const player = static_cast<uint8_t*>(g_editPlayer(playerId));
-    const int32_t cityX = *reinterpret_cast<const int32_t*>(thisCity + 0xc0);
-    const int32_t cityY = *reinterpret_cast<const int32_t*>(thisCity + 0xc4);
-    void* const playerCitiesObj = *reinterpret_cast<void* const*>(player + 0x6d0);
+    const int32_t cityX = *reinterpret_cast<const int32_t*>(thisCity + civ6_xp2_abi::city::kX);
+    const int32_t cityY = *reinterpret_cast<const int32_t*>(thisCity + civ6_xp2_abi::city::kY);
+    void* const playerCitiesObj = *reinterpret_cast<void* const*>(player + civ6_xp2_abi::player::kCities);
     const uint8_t* const cityListHead =
-        playerCitiesObj ? *reinterpret_cast<const uint8_t* const*>(static_cast<uint8_t*>(playerCitiesObj) + 0xd0)
+        playerCitiesObj ? *reinterpret_cast<const uint8_t* const*>(static_cast<uint8_t*>(playerCitiesObj) + civ6_xp2_abi::player::kListHead)
                         : nullptr;
 
     int32_t total = 0;
@@ -291,9 +291,9 @@ static int32_t __fastcall Detour_GetAmenitiesFromEntertainment(void* growth) {
         if (eb.regionalRange > 0) {
             int32_t best = 0;
             for (const uint8_t* node = cityListHead; node != nullptr;
-                 node = *reinterpret_cast<const uint8_t* const*>(node + 0x10)) {
+                 node = *reinterpret_cast<const uint8_t* const*>(node + civ6_xp2_abi::player::kListNext)) {
                 auto* const otherCity = *reinterpret_cast<uint8_t* const*>(node);
-                void* const otherBlds = otherCity + 0xcb0;
+                void* const otherBlds = otherCity + civ6_xp2_abi::city::kBuildings;
                 if (!g_hasBuilding(otherBlds, eb.buildingId) || g_isPillaged(otherBlds, eb.buildingId)) {
                     continue;
                 }
@@ -303,21 +303,21 @@ static int32_t __fastcall Detour_GetAmenitiesFromEntertainment(void* growth) {
                 auto fnGetPlot = reinterpret_cast<FnMapGetPlotByIdx>(mapVtbl[0x60 / 8]);
                 void* const plot = fnGetPlot(map, plotIdx);
                 void* const* plotVtbl = *reinterpret_cast<void* const* const*>(plot);
-                auto fnGetAttr = reinterpret_cast<FnPlotGetCityAttr>(plotVtbl[0x30 / 8]);
+                auto fnGetAttr = reinterpret_cast<FnPlotGetCityAttr>(plotVtbl[civ6_xp2_abi::plot::kVtGetCityAttrs / 8]);
                 const uint8_t* const attr = fnGetAttr(plot);
                 DistrictKey dk{
-                    static_cast<int16_t>(static_cast<int8_t>(attr[0x1c])),
-                    static_cast<int16_t>(3),
-                    *reinterpret_cast<const int32_t*>(attr + 0x10)
+                    static_cast<int16_t>(static_cast<int8_t>(attr[civ6_xp2_abi::city_attr::kOwner])),
+                    static_cast<int16_t>(civ6_xp2_abi::kComponentTypeDistrict),
+                    *reinterpret_cast<const int32_t*>(attr + civ6_xp2_abi::city_attr::kDistrictId)
                 };
                 auto* const dist = static_cast<const uint8_t*>(g_getDistrict(&dk));
                 const int32_t extraRange = dist ? *reinterpret_cast<const int32_t*>(dist + 0x270) : 0;
-                const int32_t px = static_cast<int32_t>(*reinterpret_cast<const int16_t*>(static_cast<const uint8_t*>(plot) + 0x28));
-                const int32_t py = static_cast<int32_t>(*reinterpret_cast<const int16_t*>(static_cast<const uint8_t*>(plot) + 0x2a));
+                const int32_t px = static_cast<int32_t>(*reinterpret_cast<const int16_t*>(static_cast<const uint8_t*>(plot) + civ6_xp2_abi::plot::kX));
+                const int32_t py = static_cast<int32_t>(*reinterpret_cast<const int16_t*>(static_cast<const uint8_t*>(plot) + civ6_xp2_abi::plot::kY));
                 const int32_t d = g_getPlotDistance(g_editMap(), px, py, cityX, cityY);
                 if (d <= eb.regionalRange + extraRange) {
                     int32_t val = eb.entertainment;
-                    if (g_isPowered(otherCity + 0x1848)) {
+                    if (g_isPowered(otherCity + civ6_xp2_abi::city::kPower)) {
                         val += eb.powerEntertainment;
                     }
                     if (dist) {
@@ -328,10 +328,10 @@ static int32_t __fastcall Detour_GetAmenitiesFromEntertainment(void* growth) {
             }
             total += best;
         } else {
-            void* const thisBlds = thisCity + 0xcb0;
+            void* const thisBlds = thisCity + civ6_xp2_abi::city::kBuildings;
             if (g_hasBuilding(thisBlds, eb.buildingId) && !g_isPillaged(thisBlds, eb.buildingId)) {
                 total += eb.entertainment;
-                if (g_isPowered(thisCity + 0x1848)) {
+                if (g_isPowered(thisCity + civ6_xp2_abi::city::kPower)) {
                     total += eb.powerEntertainment;
                 }
             }
@@ -339,16 +339,16 @@ static int32_t __fastcall Detour_GetAmenitiesFromEntertainment(void* growth) {
     }
 
     // 2. Direct scan of ONLY this city's 1..5 built districts (replaces ~40 HasDistrict calls!).
-    uint8_t* const cityDistObj = thisCity + 0xb58;
+    uint8_t* const cityDistObj = thisCity + civ6_xp2_abi::city::kDistricts;
     const int32_t* const distIds = *reinterpret_cast<const int32_t* const*>(cityDistObj + 0x08);
     const int32_t distIdCount = *reinterpret_cast<const int32_t*>(cityDistObj + 0x18);
-    void* const playerDists = *reinterpret_cast<void* const*>(player + 0x6e8);
+    void* const playerDists = *reinterpret_cast<void* const*>(player + civ6_xp2_abi::player::kDistricts);
     uint64_t seenMask = 0;
     for (int32_t k = 0; k < distIdCount; ++k) {
         auto* const d = static_cast<const uint8_t*>(g_findPlayerDist(playerDists, distIds[k]));
         if (!d) break;  // Exact match to HasDistrict 0x11ee9d..0x11eea0 (stops on null).
-        if (d[0x3f8] == 0) continue;  // Must be complete (r8b == 1).
-        const uint32_t dtype = static_cast<uint32_t>(*reinterpret_cast<const int32_t*>(d + 0xf0));
+        if (d[civ6_xp2_abi::district::kComplete] == 0) continue;  // Must be complete (r8b == 1).
+        const uint32_t dtype = static_cast<uint32_t>(*reinterpret_cast<const int32_t*>(d + civ6_xp2_abi::district::kType));
         if (dtype < g_entIdx.distCount) {
             seenMask |= (1ULL << dtype);
         }
@@ -366,7 +366,7 @@ static int32_t __fastcall Detour_GetAmenitiesFromEntertainment(void* growth) {
     }
 
     // 3. Exact project epilogue (0x123d2c..0x123d85).
-    const int32_t projId = g_getCurProject(thisCity + 0x10d0);
+    const int32_t projId = g_getCurProject(thisCity + civ6_xp2_abi::city::kBuildQueue);
     if (projId != -1) {
         const PtrVec* projs = g_getProjects();
         const size_t nProjs = static_cast<size_t>(projs->end - projs->begin);
@@ -404,22 +404,22 @@ static uint8_t __fastcall Detour_IsBonusValid(void* yields, int32_t playerId, co
 
     const auto* prereqCivic = *reinterpret_cast<const uint8_t* const*>(adjDef + 0xf0);
     if (prereqCivic) {
-        void* culture = *reinterpret_cast<void* const*>(player + 0x6f0);
+        void* culture = *reinterpret_cast<void* const*>(player + civ6_xp2_abi::player::kCulture);
         if (!g_hasCivic(culture, *reinterpret_cast<const int32_t*>(prereqCivic + 0x14))) return 0;
     }
     const auto* obsCivic = *reinterpret_cast<const uint8_t* const*>(adjDef + 0xe0);
     if (obsCivic) {
-        void* culture = *reinterpret_cast<void* const*>(player + 0x6f0);
+        void* culture = *reinterpret_cast<void* const*>(player + civ6_xp2_abi::player::kCulture);
         if (g_hasCivic(culture, *reinterpret_cast<const int32_t*>(obsCivic + 0x14))) return 0;
     }
     const auto* prereqTech = *reinterpret_cast<const uint8_t* const*>(adjDef + 0xf8);
     if (prereqTech) {
-        void* techs = *reinterpret_cast<void* const*>(player + 0x718);
+        void* techs = *reinterpret_cast<void* const*>(player + civ6_xp2_abi::player::kTechs);
         if (!g_hasTech(techs, *reinterpret_cast<const int32_t*>(prereqTech + 0x14))) return 0;
     }
     const auto* obsTech = *reinterpret_cast<const uint8_t* const*>(adjDef + 0xe8);
     if (obsTech) {
-        void* techs = *reinterpret_cast<void* const*>(player + 0x718);
+        void* techs = *reinterpret_cast<void* const*>(player + civ6_xp2_abi::player::kTechs);
         if (g_hasTech(techs, *reinterpret_cast<const int32_t*>(obsTech + 0x14))) return 0;
     }
 
@@ -487,7 +487,7 @@ static void* __fastcall Detour_CalcUnitMaint(void* treasury, void* outBreakdown,
     }
 
     auto* const player = *reinterpret_cast<uint8_t* const*>(static_cast<uint8_t*>(treasury) + 0x90);
-    void* const stats = player ? *reinterpret_cast<void* const*>(player + 0x710) : nullptr;
+    void* const stats = player ? *reinterpret_cast<void* const*>(player + civ6_xp2_abi::player::kStats) : nullptr;
     if (!player || !stats) {
         return g_origCalcUnitMaint(treasury, outBreakdown, bDetailed);
     }
@@ -495,19 +495,19 @@ static void* __fastcall Detour_CalcUnitMaint(void* treasury, void* outBreakdown,
     UnitHistScope hist{};
     hist.statsPtr = stats;
     hist.overflow = false;
-    void* const unitsMgr = *reinterpret_cast<void* const*>(player + 0x6c8);
+    void* const unitsMgr = *reinterpret_cast<void* const*>(player + civ6_xp2_abi::player::kUnits);
     const uint8_t* node = unitsMgr
-        ? *reinterpret_cast<const uint8_t* const*>(static_cast<uint8_t*>(unitsMgr) + 0xd0)
+        ? *reinterpret_cast<const uint8_t* const*>(static_cast<uint8_t*>(unitsMgr) + civ6_xp2_abi::player::kListHead)
         : nullptr;
-    for (; node != nullptr; node = *reinterpret_cast<const uint8_t* const*>(node + 0x10)) {
+    for (; node != nullptr; node = *reinterpret_cast<const uint8_t* const*>(node + civ6_xp2_abi::player::kListNext)) {
         const auto* u = *reinterpret_cast<const uint8_t* const*>(node);
         if (!u) continue;
         // Exact match to GetNumUnitsOfType(stats, type, formation=0, includeEmbarked=0, includeInQueue=0):
         //   u[0x2e8] == 0 && u[0x330] == 0 && (u[0x4a8] == -1 || u[0x4a8] == 0)
         if (u[0x2e8] != 0 || u[0x330] != 0) continue;
-        const int32_t form = *reinterpret_cast<const int32_t*>(u + 0x4a8);
+        const int32_t form = *reinterpret_cast<const int32_t*>(u + civ6_xp2_abi::unit::kFormation);
         if (form != -1 && form != 0) continue;
-        const uint32_t utype = static_cast<uint32_t>(*reinterpret_cast<const int32_t*>(u + 0xc8));
+        const uint32_t utype = static_cast<uint32_t>(*reinterpret_cast<const int32_t*>(u + civ6_xp2_abi::unit::kType));
         if (utype < kMaxUnitHist) {
             if (hist.counts[utype] < 65535u) ++hist.counts[utype];
             else hist.overflow = true;

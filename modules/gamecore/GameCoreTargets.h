@@ -6,6 +6,7 @@
 // tools/verify_targets.py parses GC_PROLOGUES, GC_SITES, and GC_RELS (keep one entry per line).
 
 #include "../../core/TargetVerify.h"
+#include "civ6_xp2_abi/GameCoreXP2Abi.h"
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -233,27 +234,28 @@
 namespace civ6perf::gamecore {
 
 constexpr uintptr_t kRvaCurrentGame       = 0xb8aa68;
-constexpr size_t    kOffGameTurn          = 0xc0;
+constexpr size_t    kOffGameTurn          = civ6_xp2_abi::game::kCurrentTurn;
 constexpr size_t    kOffJobPlayer         = 0x28;
 constexpr size_t    kOffJobDone           = 0x30;
+constexpr size_t    kOffPlayerId          = civ6_xp2_abi::player::kId;  // Player::Instance::m_eID (verified in kP_IsHuman: 8B 91 D8 00 00 00)
 
 constexpr uintptr_t kRvaPlotCallSite      = 0x9684a9;
 constexpr size_t    kPlotCallLen          = 5;
 constexpr size_t    kOffCityPlotsMap      = 0x10;
-constexpr size_t    kOffMapPlotCount      = 0x30;
+constexpr size_t    kOffMapPlotCount      = civ6_xp2_abi::map::kPlotCount;
 constexpr size_t    kVtMapGetPlot         = 0x90;
-constexpr size_t    kVtPlotGetAttrs       = 0x30;
-constexpr size_t    kOffAttrCityId        = 0x0c;
-constexpr size_t    kOffAttrOwner         = 0x1c;
-constexpr int16_t   kKeyTypeCity          = 2;
+constexpr size_t    kVtPlotGetAttrs       = civ6_xp2_abi::plot::kVtGetCityAttrs;
+constexpr size_t    kOffAttrCityId        = civ6_xp2_abi::city_attr::kCityId;
+constexpr size_t    kOffAttrOwner         = civ6_xp2_abi::city_attr::kOwner;
+constexpr int16_t   kKeyTypeCity          = static_cast<int16_t>(civ6_xp2_abi::kComponentTypeCity);
 
 constexpr uintptr_t kRvaAttrData          = 0xb61488;
 constexpr uintptr_t kRvaAttrCount         = 0xb61498;
-constexpr size_t    kOffMapPlots          = 0x1a8;
-constexpr size_t    kPlotStride           = 0x50;
-constexpr size_t    kOffPlotAttrHandle    = 0x4e;
-constexpr size_t    kAttrPoolStride       = 0x28;
-constexpr size_t    kOffAttrPoolData      = 0x08;
+constexpr size_t    kOffMapPlots          = civ6_xp2_abi::map::kPlotsData;
+constexpr size_t    kPlotStride           = civ6_xp2_abi::plot::kStride;
+constexpr size_t    kOffPlotAttrHandle    = civ6_xp2_abi::plot::kAttrHandle;
+constexpr size_t    kAttrPoolStride       = civ6_xp2_abi::city_attr::kPoolStride;
+constexpr size_t    kOffAttrPoolData      = civ6_xp2_abi::city_attr::kPoolDataOff;
 
 // mov r9, r15; movabs rax, imm64; jmp rax
 static constexpr uint8_t kPlotStub[] = { 0x4D, 0x89, 0xF9, 0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xE0 };
@@ -264,8 +266,8 @@ constexpr size_t kOffBuildingsMods        = 0x80;
 constexpr size_t kOffBuildingsModCount    = 0x90;
 constexpr size_t kOffBuildingsCsMods      = 0x98;
 constexpr size_t kOffBuildingsCsModCount  = 0xa8;
-constexpr size_t kOffCityOwner            = 0xd8;
-constexpr size_t kOffPlayerBuildingMap    = 0x6d0;
+constexpr size_t kOffCityOwner            = civ6_xp2_abi::city::kOwner;
+constexpr size_t kOffPlayerBuildingMap    = civ6_xp2_abi::player::kCities;
 constexpr size_t kOffBuildingMapTable     = 0x150;
 
 // GameEffects::RequirementSets & DynamicModifier layout constants (verified 0x896c40..0x9791a6)

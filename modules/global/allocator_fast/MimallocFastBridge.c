@@ -1,9 +1,9 @@
-// MimallocFastBridge.c - Single-TU bridge compiling untouched third_party/mimalloc/src/static.c
+// MimallocFastBridge.c - Single-TU bridge compiling untouched third-party/mimalloc/src/static.c
 // alongside single-lookup foreign-pointer-safe helpers for AllocatorFastModule.
 //
 // Eliminates the redundant second _mi_safe_ptr_page(p) page-map lookup on every free(),
 // _aligned_free(), _msize(), and _aligned_msize() (~+12.7% faster hot alloc/free churn)
-// without modifying a single byte inside third_party/mimalloc.
+// without modifying a single byte inside third-party/mimalloc.
 
 #include "static.c"
 

@@ -160,4 +160,12 @@ inline void WriteKnapsackSelection(const KnapsackItem* items, uint32_t n,
     }
 }
 
+// Returns true iff playerId is in [0, 63] and its corresponding bit is set in mask.
+// Used by GreatWorksModule to skip AI knapsack search on externally controlled seats
+// (e.g. civ6-rules RL/emulator seats converted via SetAsAI).
+inline bool IsExternalSkipPlayer(int32_t playerId, uint64_t mask) noexcept {
+    return playerId >= 0 && playerId < 64 &&
+           ((mask & (uint64_t{1} << static_cast<uint32_t>(playerId))) != 0u);
+}
+
 }  // namespace civ6perf::great_works

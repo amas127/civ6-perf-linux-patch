@@ -5,9 +5,11 @@
 #include <catch2/benchmark/catch_benchmark.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include "core/TargetVerify.h"
 #include "modules/gamecore/GameCoreTargets.h"
 #include "modules/gamecore/city_eval_cache/CityEvalCacheCore.h"
 #include "modules/gamecore/core_lookup_fast/CoreLookupCore.h"
+#include "modules/gamecore/great_works/GreatWorksKnapsackCore.h"
 #include "modules/gamecore/improvement_table_fast/ImprovementTableCore.h"
 #include "modules/gamecore/plot_scan/CityPlotIndex.h"
 #include "modules/gamecore/profiler/ProfilerTargets.h"
@@ -16,6 +18,8 @@
 #include <array>
 #include <cstddef>
 #include <cstring>
+#include <limits>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -433,6 +437,209 @@ TEST_CASE("CityPlotIndex reclaims emptied city buckets as tombstones without unb
     CHECK(index.bucketLive == 0u);
     CHECK(index.bucketCap == initialCap);
     index.FreeAllMemory();
+}
+
+TEST_CASE("GreatWorks IsExternalSkipPlayer bounds-checks playerId across [0..63]", "[great_works][coexistence]") {
+    using namespace civ6perf::great_works;
+
+    // Empty mask: never skips.
+    CHECK_FALSE(IsExternalSkipPlayer(0, 0ULL));
+    CHECK_FALSE(IsExternalSkipPlayer(63, 0ULL));
+    CHECK_FALSE(IsExternalSkipPlayer(-1, 0ULL));
+
+    // Bit 0 and bit 63 boundary tests.
+    CHECK(IsExternalSkipPlayer(0, 1ULL << 0));
+    CHECK_FALSE(IsExternalSkipPlayer(1, 1ULL << 0));
+    CHECK(IsExternalSkipPlayer(63, 1ULL << 63));
+    CHECK_FALSE(IsExternalSkipPlayer(62, 1ULL << 63));
+
+    // Full mask: all valid [0..63] true, all negative / out-of-range false.
+    constexpr uint64_t kFullMask = ~uint64_t{0};
+    for (int32_t pid = 0; pid < 64; ++pid) {
+        CHECK(IsExternalSkipPlayer(pid, kFullMask));
+    }
+    CHECK_FALSE(IsExternalSkipPlayer(-1, kFullMask));
+    CHECK_FALSE(IsExternalSkipPlayer(std::numeric_limits<int32_t>::min(), kFullMask));
+    CHECK_FALSE(IsExternalSkipPlayer(64, kFullMask));
+    CHECK_FALSE(IsExternalSkipPlayer(65, kFullMask));
+    CHECK_FALSE(IsExternalSkipPlayer(std::numeric_limits<int32_t>::max(), kFullMask));
+
+    // Verify kOffPlayerId matches kP_IsHuman's `mov edx, [rcx+0xd8]` displacement.
+    CHECK(civ6perf::gamecore::kOffPlayerId == 0xd8u);
+    const auto& isHumanPro = civ6perf::gamecore::kPrologues[civ6perf::gamecore::kP_IsHuman];
+    REQUIRE(isHumanPro.len >= 10u);
+    CHECK(isHumanPro.bytes[4] == 0x8Bu);
+    CHECK(isHumanPro.bytes[5] == 0x91u);
+    uint32_t disp = 0u;
+    std::memcpy(&disp, isHumanPro.bytes + 6, sizeof(disp));
+    CHECK(disp == civ6perf::gamecore::kOffPlayerId);
+}
+
+TEST_CASE("ProfilerTargets kProbeFlagAiControl marks exactly the 12 civ6-rules overlapping probes", "[profiler][coexistence]") {
+    using namespace civ6perf::profiler;
+
+    REQUIRE(kProbeCount == 44u);
+    const std::set<uint32_t> kExpectedOverlap = {
+        0x4012d0u, 0x401030u, 0x3e20e0u, 0x413b50u,
+        0x42dc20u, 0x457100u, 0x45cb70u, 0x4a7ac0u,
+        0x4b1530u, 0x4cd7c0u, 0x4ec7b0u, 0x4f8200u,
+    };
+    REQUIRE(kExpectedOverlap.size() == 12u);
+
+    std::set<uint32_t> flagged;
+    size_t remainingWhenYielded = 0u;
+    for (size_t i = 0; i < kProbeCount; ++i) {
+        const bool isAiCtrl = (kProbes[i].flags & kProbeFlagAiControl) != 0u;
+        if (isAiCtrl) {
+            flagged.insert(kProbes[i].rva);
+            CHECK(ShouldSkipProbeForYield(kProbes[i].flags, true));
+            CHECK_FALSE(ShouldSkipProbeForYield(kProbes[i].flags, false));
+        } else {
+            CHECK_FALSE(ShouldSkipProbeForYield(kProbes[i].flags, true));
+            ++remainingWhenYielded;
+        }
+    }
+
+    CHECK(flagged == kExpectedOverlap);
+    CHECK(remainingWhenYielded == 32u);
+}
+
+TEST_CASE("ClassifyPrologue accepts MinHook 0xE9 jump on kP_IsHuman (0x2f9830)", "[targets][coexistence]") {
+    using namespace civ6perf;
+    using namespace civ6perf::gamecore;
+
+    const PrologueDef& pro = kPrologues[kP_IsHuman];
+    REQUIRE(pro.rva == 0x2f9830u);
+    REQUIRE(pro.len == 13u);
+
+    // Clean prologue -> Match.
+    std::vector<uint8_t> buf(pro.bytes, pro.bytes + pro.len);
+    CHECK(ClassifyPrologue(buf.data(), pro.bytes, pro.len) == EntryState::Match);
+    CHECK(PrologueUsable(buf.data(), pro.bytes, pro.len));
+
+    // Direct 5-byte MinHook E9 jmp prefix -> HookedByOther (usable).
+    buf[0] = 0xE9u;
+    buf[1] = 0x12u;
+    buf[2] = 0x34u;
+    buf[3] = 0x56u;
+    buf[4] = 0x78u;
+    CHECK(ClassifyPrologue(buf.data(), pro.bytes, pro.len) == EntryState::HookedByOther);
+    CHECK(PrologueUsable(buf.data(), pro.bytes, pro.len));
+
+    // Realistic MinHook split-instruction NOP padding (bytes 5..9 = 0x90, leaving 48 8B 0D at 10..12).
+    for (size_t i = 5; i < 10; ++i) buf[i] = 0x90u;
+    CHECK(ClassifyPrologue(buf.data(), pro.bytes, pro.len) == EntryState::HookedByOther);
+    CHECK(PrologueUsable(buf.data(), pro.bytes, pro.len));
+
+    // Corrupt tail -> Mismatch (not usable).
+    buf[12] ^= 0xFFu;
+    CHECK(ClassifyPrologue(buf.data(), pro.bytes, pro.len) == EntryState::Mismatch);
+    CHECK_FALSE(PrologueUsable(buf.data(), pro.bytes, pro.len));
+}
+
+TEST_CASE("DefFindFast slow-path patches (+0x1b) do not overlap entry prologues (incl. kDefLookupByHash 0x2210a0)", "[def_find_fast][coexistence]") {
+    using namespace civ6perf::gamecore;
+
+    auto findSite = [](const char* id) -> const SiteDef* {
+        for (const SiteDef& s : kSites) {
+            if (std::string_view(s.id) == id) return &s;
+        }
+        return nullptr;
+    };
+
+    const struct {
+        PrologueId proId;
+        const char* siteId;
+        uintptr_t expectedProRva;
+        uintptr_t expectedPatchRva;
+    } kCases[] = {
+        {kP_DF_Find18, "DF_Hash18", 0x2210a0u, 0x2210bbu},
+        {kP_DF_Find1C, "DF_Hash1C", 0x1af580u, 0x1af59bu},
+        {kP_DF_Find24, "DF_Hash24", 0x0678d0u, 0x0678ebu},
+    };
+
+    for (const auto& c : kCases) {
+        const PrologueDef& pro = kPrologues[c.proId];
+        const SiteDef* site = findSite(c.siteId);
+        REQUIRE(site != nullptr);
+        CHECK(pro.rva == c.expectedProRva);
+        CHECK(site->rva == c.expectedPatchRva);
+        CHECK(site->rva - pro.rva == 0x1bu);
+        CHECK(pro.rva + pro.len <= site->rva);
+    }
+}
+
+TEST_CASE("All non-WC / non-Profiler GameCore optimization hooks are strictly disjoint from civ6-rules 36 hook RVAs", "[targets][coexistence]") {
+    using namespace civ6perf::gamecore;
+
+    // Canonical 36 GameCore detours installed by civ6-rules RulesSession::Attach.
+    const std::set<uintptr_t> kCiv6RulesHooks = {
+        0x400590u, 0x4012d0u, 0x401030u, 0x402d00u, 0x5077b0u, 0x3e7a50u,
+        0x418840u, 0x418290u, 0x4fa2d0u, 0x4199f0u, 0x412820u, 0x4a7ac0u,
+        0x4b0ef0u, 0x4ec7b0u, 0x4eda60u, 0x4ede10u, 0x45cb70u, 0x42dc20u,
+        0x42d3e0u, 0x42d570u, 0x20a740u, 0x20e050u, 0x457100u, 0x413b50u,
+        0x4b1530u, 0x4cd7c0u, 0x4f8200u, 0x3e20e0u, 0x3c5810u, 0x3bb380u,
+        0x3d02e0u, 0x808d00u, 0x2f9830u, 0x6652c0u, 0x434a50u, 0x434eb0u,
+    };
+    REQUIRE(kCiv6RulesHooks.size() == 36u);
+
+    // Every hooked PrologueId across all 12 non-WC / non-Profiler GameCore optimization modules:
+    // GreatWorks, PlotScan, BuildingYields, EffectsFast, PathfinderFast, ImprovementTableFast,
+    // RulesTableFast, CityEvalCache, SyncTrackedFast, TradePathFast, CoreLookupFast (+ DefFindFast patches below).
+    const PrologueId kOptHookPrologues[] = {
+        // GreatWorks
+        kP_Execute, kP_GW_KnapsackLambda,
+        // PlotScan
+        kP_GetPurchasedPlots, kP_Plot_EditCityAttrs, kP_Plot_ClearCityAttrs,
+        kP_CityPlots_ClearPool, kP_CityPlots_InitPool,
+        // BuildingYields
+        kP_FindUpdateChange, kP_FindUpdateChangeCityStates,
+        // EffectsFast
+        kP_TestAll_Test, kP_TestAny_Test, kP_UpdateTrackedSubjects,
+        // PathfinderFast
+        kP_PF_GeneratePath, kP_PF_CreateChildren, kP_PF_AddToOpen, kP_PF_PopBestOpen,
+        kP_PF_UpdateOpen, kP_PF_FreeNodes, kP_ZOC_IsSlowed0, kP_ZOC_IsSlowed1, kP_PF_CrossingPortal,
+        // ImprovementTableFast
+        kP_IT_ValidFeature,
+        // RulesTableFast
+        kP_RT_GetAmenitiesEnt, kP_RT_IsBonusValid, kP_RT_UnitCombatNext,
+        kP_RT_CalcUnitMaint, kP_RT_GetNumUnitsType,
+        // CityEvalCache
+        kP_CE_CityEvalJobExec, kP_CE_RegionEvalExec, kP_CE_GrandStratOffTurn,
+        kP_CE_ImprovCanBuild, kP_CE_CanHaveDistrict, kP_CE_GetAdjYield,
+        kP_CE_ScoreItem, kP_CE_ScoreImprovYield, kP_CE_ScoreWonder,
+        kP_CE_CityGetYield, kP_CE_PlotGetYield, kP_RT_HasDistrict, kP_CE_GetNumDistType,
+        kP_CE_YieldBonus, kP_CE_GetDistProdCost, kP_CE_GetHousing,
+        kP_CI_IterateNeighbors, kP_CI_IterateNeighbors2,
+        // SyncTrackedFast
+        kP_ST_SyncObjectDtor, kP_ST_TrackedEdit, kP_ST_TrackedSetInt,
+        kP_ST_TrackedSetInt2, kP_ST_TrackedSetBool,
+        // TradePathFast
+        kP_TP_CacheRoutesForCity, kP_TP_InitSearch, kP_TP_CanEnter,
+        kP_TP_GetCost, kP_TP_ComputeMovesLeft, kP_TP_GetTunnelCount,
+        // CoreLookupFast
+        kP_CL_IsFlooded, kP_CL_GetCoastalLowLand, kP_CL_GetCoastalLowlandType,
+        kP_CL_IsProtected, kP_CL_IsSubmerged, kP_CL_GetTechNode,
+        kP_IT_HasTech, kP_IT_HasCivic,
+        kP_CL_CfgGetCivLevel, kP_CL_CfgGetCivType, kP_CL_CfgGetLeaderType,
+    };
+
+    for (PrologueId pid : kOptHookPrologues) {
+        const uintptr_t rva = kPrologues[pid].rva;
+        CHECK(kCiv6RulesHooks.count(rva) == 0u);
+    }
+
+    // Inline code-patch RVAs (PlotScan, DefFindFast, ImprovementTableFast) must also be disjoint.
+    const uintptr_t kOptPatchRvas[] = {
+        kRvaPlotCallSite,  // PlotScan: 0x9684a9
+        0x0678ebu,         // DefFindFast: DF_Hash24
+        0x1af59bu,         // DefFindFast: DF_Hash1C
+        0x2210bbu,         // DefFindFast: DF_Hash18
+        0x25b748u,         // ImprovementTableFast: IT_ValidTerrainLoop
+    };
+    for (uintptr_t rva : kOptPatchRvas) {
+        CHECK(kCiv6RulesHooks.count(rva) == 0u);
+    }
 }
 
 TEST_CASE("Hot-path microbenchmarks", "[bench][!benchmark]") {

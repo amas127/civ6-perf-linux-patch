@@ -15,6 +15,8 @@ endif()
 
 # Native Linux build mode builds and runs unit tests via ctest.
 # Windows cross-compile build mode (with CMAKE_TOOLCHAIN_FILE) builds the two Civ6DllLoader host DLLs.
+add_subdirectory(third-party/civ6-xp2-abi)
+
 if(WIN32)
     if(NOT DEFINED CIV6_LOADER_SDK_DIR)
         set(CIV6_LOADER_SDK_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../Civ6DllLoader/common")
@@ -103,7 +105,7 @@ if(WIN32)
         target_compile_definitions(${target_name} PRIVATE ${kind_macro})
         target_compile_options(${target_name} PRIVATE ${CIV6PERF_COMMON_FLAGS})
         target_link_options(${target_name} PRIVATE ${CIV6PERF_LINK_FLAGS})
-        target_link_libraries(${target_name} PRIVATE kernel32 user32 ${ARG_LIBRARIES})
+        target_link_libraries(${target_name} PRIVATE kernel32 user32 civ6_xp2_abi ${ARG_LIBRARIES})
     endfunction()
 
     # ---- Static mimalloc v3.7.3 (single-TU bridge over untouched submodule, portable SSE4.2 baseline) ----
@@ -111,10 +113,10 @@ if(WIN32)
         modules/global/allocator_fast/MimallocFastBridge.c
     )
     target_include_directories(mimalloc_static PUBLIC
-        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/mimalloc/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/third-party/mimalloc/include"
     )
     target_include_directories(mimalloc_static PRIVATE
-        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/mimalloc/src"
+        "${CMAKE_CURRENT_SOURCE_DIR}/third-party/mimalloc/src"
     )
     target_compile_definitions(mimalloc_static PRIVATE
         MI_STATIC_LIB=1
@@ -275,6 +277,7 @@ if(WIN32)
     file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/Civ6PerfLinux.ini" "${_ini_head}${_prof_sec}${_ini_rest}")
 else()
     enable_testing()
+    include_directories("${CMAKE_CURRENT_SOURCE_DIR}/third-party/civ6-xp2-abi/include")
 
     set(HOST_TEST_FLAGS -O2 -Wall -Wextra -Wno-unused-function)
 
@@ -410,8 +413,8 @@ else()
     if(NOT DEFINED CIV6_PERF_CATCH2_DIR)
         if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../third-party/Catch2/CMakeLists.txt")
             set(CIV6_PERF_CATCH2_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../third-party/Catch2")
-        elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/Catch2/CMakeLists.txt")
-            set(CIV6_PERF_CATCH2_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/Catch2")
+        elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third-party/Catch2/CMakeLists.txt")
+            set(CIV6_PERF_CATCH2_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third-party/Catch2")
         endif()
     endif()
 

@@ -17,6 +17,7 @@
 //   - Zero heap allocations, zero background threads, zero static destructors.
 //   - Auto-rebuilds whenever underlying Firaxis vector storage pointers or turn/game change.
 
+#include "civ6_xp2_abi/GameCoreXP2Abi.h"
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -32,12 +33,12 @@ static constexpr uint16_t kInvalidIdx16 = 0xFFFFu;
 // submergence are reflected immediately with zero staleness and zero extra memory.
 template <size_t MaxPlots = 32768>
 struct CoastalLowlandIndex {
-    static constexpr size_t kEntryStride  = 0x20;
-    static constexpr size_t kOffType      = 0x00;
-    static constexpr size_t kOffPlotIdx   = 0x04;
-    static constexpr size_t kOffFlooded   = 0x1a;
-    static constexpr size_t kOffSubmerged = 0x1b;
-    static constexpr size_t kOffProtected = 0x1c;
+    static constexpr size_t kEntryStride  = civ6_xp2_abi::lowland::kStride;
+    static constexpr size_t kOffType      = civ6_xp2_abi::lowland::kType;
+    static constexpr size_t kOffPlotIdx   = civ6_xp2_abi::lowland::kPlotIdx;
+    static constexpr size_t kOffFlooded   = civ6_xp2_abi::lowland::kFlooded;
+    static constexpr size_t kOffSubmerged = civ6_xp2_abi::lowland::kSubmerged;
+    static constexpr size_t kOffProtected = civ6_xp2_abi::lowland::kProtected;
 
     std::atomic<uint32_t> state;  // 0=empty, 1=building, 2=ready
     const void* srcSelf;

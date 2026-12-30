@@ -13,111 +13,17 @@
 //     the source definition vector pointers change).
 //   - Zero heap allocations, zero locks on lookup, zero static destructors.
 
-#include <array>
+#include "civ6_xp2_abi/CivHash.h"
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 
 namespace civ6perf::improvement_table_fast {
 
-namespace detail {
-
-// Compile-time generated Slicing-by-8 IEEE 802.3 CRC-32 tables (polynomial 0xEDB88320).
-// Stored in .rdata with zero runtime initialization and zero static destructors.
-inline constexpr std::array<std::array<uint32_t, 256>, 8> BuildCrc32SlicingTables() noexcept {
-    std::array<std::array<uint32_t, 256>, 8> t{};
-    for (uint32_t i = 0u; i < 256u; ++i) {
-        uint32_t c = i;
-        for (int b = 0; b < 8; ++b) {
-            c = (c & 1u) ? ((c >> 1) ^ 0xEDB88320u) : (c >> 1);
-        }
-        t[0][i] = c;
-    }
-    for (size_t k = 1u; k < 8u; ++k) {
-        for (uint32_t i = 0u; i < 256u; ++i) {
-            const uint32_t prev = t[k - 1u][i];
-            t[k][i] = (prev >> 8) ^ t[0][prev & 0xFFu];
-        }
-    }
-    return t;
-}
-
-inline constexpr auto kCrc32Table = BuildCrc32SlicingTables();
-
-constexpr bool IsConstEval() noexcept {
-#if defined(__cpp_lib_is_constant_evaluated)
-    return std::is_constant_evaluated();
-#elif defined(__has_builtin)
-#  if __has_builtin(__builtin_is_constant_evaluated)
-    return __builtin_is_constant_evaluated();
-#  else
-    return true;
-#  endif
-#elif defined(__GNUC__) && (__GNUC__ >= 9)
-    return __builtin_is_constant_evaluated();
-#else
-    return true;
-#endif
-}
-
-inline uint32_t CivCrc32RawRuntimeBytes(const uint8_t* p, size_t len) noexcept {
-    uint32_t h = 0xFFFFFFFFu;
-    const auto& t = kCrc32Table;
-#if (defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)) || \
-    defined(_WIN32) || defined(__x86_64__) || defined(_M_X64)
-    while (len >= 8u) {
-        uint32_t lo = 0u;
-        uint32_t hi = 0u;
-        std::memcpy(&lo, p, 4u);
-        std::memcpy(&hi, p + 4u, 4u);
-        h ^= lo;
-        h = t[7][h & 0xFFu] ^
-            t[6][(h >> 8) & 0xFFu] ^
-            t[5][(h >> 16) & 0xFFu] ^
-            t[4][(h >> 24) & 0xFFu] ^
-            t[3][hi & 0xFFu] ^
-            t[2][(hi >> 8) & 0xFFu] ^
-            t[1][(hi >> 16) & 0xFFu] ^
-            t[0][(hi >> 24) & 0xFFu];
-        p += 8u;
-        len -= 8u;
-    }
-    if (len >= 4u) {
-        uint32_t lo = 0u;
-        std::memcpy(&lo, p, 4u);
-        h ^= lo;
-        h = t[3][h & 0xFFu] ^
-            t[2][(h >> 8) & 0xFFu] ^
-            t[1][(h >> 16) & 0xFFu] ^
-            t[0][(h >> 24) & 0xFFu];
-        p += 4u;
-        len -= 4u;
-    }
-#endif
-    while (len > 0u) {
-        h = (h >> 8) ^ t[0][(h ^ static_cast<uint32_t>(*p++)) & 0xFFu];
-        --len;
-    }
-    return h;
-}
-
-}  // namespace detail
-
 // Bit-exact match with GameCore::Utilities::MakeHash (raw CRC32, init 0xFFFFFFFF, no final XOR).
-// Evaluates at compile time for constexpr inputs and uses Slicing-by-8 at runtime.
+// Delegates to the shared clean-room Slicing-by-8 implementation in civ6_xp2_abi/CivHash.h.
 constexpr uint32_t CivCrc32Raw(const char* str) noexcept {
-    if (!str) return 0u;
-    if (detail::IsConstEval()) {
-        uint32_t h = 0xFFFFFFFFu;
-        for (size_t i = 0u; str[i] != '\0'; ++i) {
-            const uint32_t b = static_cast<uint32_t>(static_cast<unsigned char>(str[i]));
-            h = (h >> 8) ^ detail::kCrc32Table[0][(h ^ b) & 0xFFu];
-        }
-        return h;
-    }
-    const size_t len = std::strlen(str);
-    return detail::CivCrc32RawRuntimeBytes(reinterpret_cast<const uint8_t*>(str), len);
+    return civ6_xp2_abi::MakeHash(str);
 }
 
 static_assert(CivCrc32Raw("") == 0xFFFFFFFFu, "CivCrc32Raw empty vector mismatch");

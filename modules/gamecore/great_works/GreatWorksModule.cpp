@@ -14,6 +14,7 @@
 
 #include <atomic>
 #include <cstdio>
+#include <cstring>
 #include <string>
 
 namespace civ6perf::gamecore {
@@ -60,6 +61,7 @@ static bool g_cfgEnable = true;
 static bool g_cfgFastKnapsack = true;
 static int g_cfgVerify = 0;
 static std::atomic<bool> g_active{false};
+static std::atomic<uint64_t> g_externalSkipMask{0};
 
 static std::atomic<int64_t> g_verifyRemaining{0};
 static std::atomic<uint64_t> g_knapsackFast{0};
@@ -280,7 +282,20 @@ static void __fastcall Detour_Execute(void* job, unsigned threadIndex) {
     char* self = static_cast<char*>(job);
     const void* player = *reinterpret_cast<void* const*>(self + kOffJobPlayer);
     const int turn = ReadCurrentTurn(g_ppCurrentGame);
-    if (player && g_isHuman(player)) {
+    bool skip = false;
+    if (player) {
+        if (g_isHuman(player)) {
+            skip = true;
+        } else {
+            const uint64_t extMask = g_externalSkipMask.load(std::memory_order_relaxed);
+            if (__builtin_expect(extMask != 0u, 0)) {
+                const int32_t pid = *reinterpret_cast<const int32_t*>(
+                    static_cast<const uint8_t*>(player) + kOffPlayerId);
+                skip = civ6perf::great_works::IsExternalSkipPlayer(pid, extMask);
+            }
+        }
+    }
+    if (skip) {
         g_calcValues(job);
         *reinterpret_cast<volatile uint8_t*>(self + kOffJobDone) = 1;
         RecordEvent(turn, 1, 0, 0);
@@ -353,6 +368,7 @@ public:
         g_turn = -1;
         g_hasRow = false;
         g_turnSkipped = g_turnAiCalls = g_turnAiTicks = g_totalSkipped = g_totalAiCalls = 0;
+        g_externalSkipMask.store(0u, std::memory_order_release);
         g_knapsackFast.store(0, std::memory_order_relaxed);
         g_knapsackFallback.store(0, std::memory_order_relaxed);
         g_knapsackMismatches.store(0, std::memory_order_relaxed);
@@ -392,6 +408,7 @@ public:
 
     void Shutdown(ModuleContext& /*ctx*/) override {
         g_active.store(false, std::memory_order_release);
+        g_externalSkipMask.store(0u, std::memory_order_release);
         AcquireSRWLockExclusive(&g_statsLock);
         FlushTurnLocked();
         ReleaseSRWLockExclusive(&g_statsLock);
@@ -417,6 +434,21 @@ public:
 
     void OnProcessExit() noexcept override {
         g_active.store(false, std::memory_order_relaxed);
+        g_externalSkipMask.store(0u, std::memory_order_relaxed);
+    }
+
+    void OnMessage(const char* topic, const void* data, size_t len, Logger& log) override {
+        if (!topic || std::strcmp(topic, "civ6perf_set_external_players") != 0) return;
+        if (!data || len != sizeof(uint64_t)) {
+            log.ModuleSay(kMod, "ignoring civ6perf_set_external_players (expected %zu bytes, got %zu)",
+                          sizeof(uint64_t), len);
+            return;
+        }
+        uint64_t mask = 0u;
+        std::memcpy(&mask, data, sizeof(mask));
+        g_externalSkipMask.store(mask, std::memory_order_release);
+        log.ModuleSay(kMod, "external skip player mask updated: 0x%016llx",
+                      static_cast<unsigned long long>(mask));
     }
 };
 
