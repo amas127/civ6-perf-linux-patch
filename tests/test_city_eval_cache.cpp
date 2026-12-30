@@ -372,9 +372,43 @@ static void TestCityEvalSimulation() {
                 hitRate, msVanilla, msCached);
 }
 
+static void TestDistProdCostKeyDistinctness() {
+    static JobCache cache{};
+    cache.gen = 0;
+    cache.BeginJob();
+
+    const uintptr_t bq1 = 0x100000ULL;
+    const uintptr_t bq2 = 0x100100ULL;
+
+    const DistProdCostKey kBase{ bq1, 4, -1, -1 };
+    const DistProdCostKey kDiffRes{ bq1, 4, -1, 12 };
+    const DistProdCostKey kDiffFeat{ bq1, 4, 3, -1 };
+    const DistProdCostKey kDiffBoth{ bq1, 4, 3, 12 };
+    const DistProdCostKey kDiffDist{ bq1, 5, -1, -1 };
+    const DistProdCostKey kDiffBq{ bq2, 4, -1, -1 };
+
+    cache.distProdCost.Insert(cache.gen, kBase, kBase.Hash(), 54);
+    cache.distProdCost.Insert(cache.gen, kDiffRes, kDiffRes.Hash(), 81);
+    cache.distProdCost.Insert(cache.gen, kDiffFeat, kDiffFeat.Hash(), 65);
+    cache.distProdCost.Insert(cache.gen, kDiffBoth, kDiffBoth.Hash(), 92);
+    cache.distProdCost.Insert(cache.gen, kDiffDist, kDiffDist.Hash(), 120);
+    cache.distProdCost.Insert(cache.gen, kDiffBq, kDiffBq.Hash(), 150);
+
+    int32_t out = 0;
+    CHECK(cache.distProdCost.Find(cache.gen, kBase, kBase.Hash(), &out) && out == 54, "kBase exact lookup");
+    CHECK(cache.distProdCost.Find(cache.gen, kDiffRes, kDiffRes.Hash(), &out) && out == 81, "distinct resourceType must not collide");
+    CHECK(cache.distProdCost.Find(cache.gen, kDiffFeat, kDiffFeat.Hash(), &out) && out == 65, "distinct featureType must not collide");
+    CHECK(cache.distProdCost.Find(cache.gen, kDiffBoth, kDiffBoth.Hash(), &out) && out == 92, "distinct feature+resource must not collide");
+    CHECK(cache.distProdCost.Find(cache.gen, kDiffDist, kDiffDist.Hash(), &out) && out == 120, "distinct districtType must not collide");
+    CHECK(cache.distProdCost.Find(cache.gen, kDiffBq, kDiffBq.Hash(), &out) && out == 150, "distinct buildQueue must not collide");
+    CHECK(!(kBase == kDiffRes), "operator== must distinguish resourceType");
+    CHECK(!(kBase == kDiffFeat), "operator== must distinguish featureType");
+}
+
 int main() {
     TestHypoClassification();
     TestMemoTableSemantics();
+    TestDistProdCostKeyDistinctness();
     TestPoolConcurrency();
     TestCityEvalSimulation();
 

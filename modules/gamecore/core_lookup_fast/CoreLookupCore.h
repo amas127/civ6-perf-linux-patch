@@ -2,11 +2,15 @@
 
 // CoreLookupCore.h - Portable, lock-free, zero-allocation O(1) lookup structures for
 // CoreLookupFast (GameCore_XP2_FinalRelease.dll):
-//   1. CoastalLowlandIndex: O(1) plotIdx -> vector entry index for CoastalLowlandDataModel::IsFlooded
-//      (0x7392e0), replacing O(N) linear scan while always reading the live isFlooded byte (+0x1a).
+//   1. CoastalLowlandIndex: O(1) plotIdx -> CoastalLowland* entry index shared across all 5
+//      CoastalLowlandDataModel getters: GetCoastalLowLand (0x738e70), GetCoastalLowlandType
+//      (0x738ea0), IsFlooded (0x7392e0), IsProtected (0x7393d0), IsSubmerged (0x739400),
+//      replacing O(N) linear scans while always reading live entry fields (+0x00/+0x1a/+0x1b/+0x1c).
 //   2. TechNodeIndex: O(1) tech/civic id -> vector entry index for Game::Techs::GetTechNode
 //      (0x1c8b00), eliminating the O(N) fallback linear scan when begin[id].id != id (e.g. Civics).
-//   3. PlayerConfigTurnCache: O(1) per-turn flat cache for immutable player configuration IDs
+//   3. PlayerBoolFlagFastFalse: O(1) fast-false short-circuit helper for Player::Techs::HasTech
+//      (0x333ea0) and Player::Culture::HasCivic (0x281950).
+//   4. PlayerConfigTurnCache: O(1) per-turn flat cache for immutable player configuration IDs
 //      (CivLevelTypeID, CivTypeID, LeaderTypeID), eliminating repeated TypedVariantMap::FindVariant.
 //
 // Strictly behavior-preserving (AffectsSavedGames=0):
@@ -22,14 +26,18 @@ namespace civ6perf::core_lookup_fast {
 
 static constexpr uint16_t kInvalidIdx16 = 0xFFFFu;
 
-// O(1) plotIdx -> CoastalLowland entry index (entry stride = 0x20, plotIdx at +0x04, isFlooded at +0x1a).
-// Always reads the live `isFlooded` byte from Firaxis's vector so sea-level rise / Flood Barriers
-// are reflected immediately with zero staleness.
+// O(1) plotIdx -> CoastalLowland entry index (entry stride = 0x20, m_eType at +0x00,
+// m_iPlotIndex at +0x04, m_bFlooded at +0x1a, m_bSubmerged at +0x1b, m_bProtected at +0x1c).
+// Always reads live fields from Firaxis's vector so sea-level rise / Flood Barriers /
+// submergence are reflected immediately with zero staleness and zero extra memory.
 template <size_t MaxPlots = 32768>
 struct CoastalLowlandIndex {
-    static constexpr size_t kEntryStride = 0x20;
-    static constexpr size_t kOffPlotIdx  = 0x04;
-    static constexpr size_t kOffFlooded  = 0x1a;
+    static constexpr size_t kEntryStride  = 0x20;
+    static constexpr size_t kOffType      = 0x00;
+    static constexpr size_t kOffPlotIdx   = 0x04;
+    static constexpr size_t kOffFlooded   = 0x1a;
+    static constexpr size_t kOffSubmerged = 0x1b;
+    static constexpr size_t kOffProtected = 0x1c;
 
     std::atomic<uint32_t> state;  // 0=empty, 1=building, 2=ready
     const void* srcSelf;
@@ -96,11 +104,12 @@ struct CoastalLowlandIndex {
         return ok;
     }
 
-    // Returns true if answered in O(1); false if caller must fall back to vanilla.
-    bool Lookup(const void* self, const uint8_t* begin, const uint8_t* end,
-                int32_t plotIdx, uint8_t* outFlooded) noexcept {
+    // Returns true if answered in O(1) (with *outEntry possibly nullptr if not a lowland);
+    // returns false if caller must fall back to vanilla (out-of-range plotIdx or overflow).
+    bool LookupEntry(const void* self, const uint8_t* begin, const uint8_t* end,
+                     int32_t plotIdx, const uint8_t** outEntry) noexcept {
         if (!begin || begin >= end) {
-            *outFlooded = 0;
+            *outEntry = nullptr;
             return true;
         }
         if (plotIdx < 0 || static_cast<size_t>(plotIdx) >= MaxPlots) {
@@ -110,11 +119,48 @@ struct CoastalLowlandIndex {
             return false;
         }
         const uint16_t idx = plotToEntry[plotIdx];
-        if (idx == kInvalidIdx16) {
-            *outFlooded = 0;
-            return true;
+        *outEntry = (idx == kInvalidIdx16) ? nullptr : (begin + static_cast<size_t>(idx) * kEntryStride);
+        return true;
+    }
+
+    // Returns true if answered in O(1); false if caller must fall back to vanilla.
+    bool Lookup(const void* self, const uint8_t* begin, const uint8_t* end,
+                int32_t plotIdx, uint8_t* outFlooded) noexcept {
+        const uint8_t* entry = nullptr;
+        if (!LookupEntry(self, begin, end, plotIdx, &entry)) {
+            return false;
         }
-        *outFlooded = *(begin + static_cast<size_t>(idx) * kEntryStride + kOffFlooded);
+        *outFlooded = entry ? *(entry + kOffFlooded) : 0u;
+        return true;
+    }
+
+    bool LookupType(const void* self, const uint8_t* begin, const uint8_t* end,
+                    int32_t plotIdx, int32_t* outType) noexcept {
+        const uint8_t* entry = nullptr;
+        if (!LookupEntry(self, begin, end, plotIdx, &entry)) {
+            return false;
+        }
+        *outType = entry ? *reinterpret_cast<const int32_t*>(entry + kOffType) : -1;
+        return true;
+    }
+
+    bool LookupSubmerged(const void* self, const uint8_t* begin, const uint8_t* end,
+                         int32_t plotIdx, uint8_t* outSubmerged) noexcept {
+        const uint8_t* entry = nullptr;
+        if (!LookupEntry(self, begin, end, plotIdx, &entry)) {
+            return false;
+        }
+        *outSubmerged = entry ? *(entry + kOffSubmerged) : 0u;
+        return true;
+    }
+
+    bool LookupProtected(const void* self, const uint8_t* begin, const uint8_t* end,
+                         int32_t plotIdx, uint8_t* outProtected) noexcept {
+        const uint8_t* entry = nullptr;
+        if (!LookupEntry(self, begin, end, plotIdx, &entry)) {
+            return false;
+        }
+        *outProtected = entry ? *(entry + kOffProtected) : 0u;
         return true;
     }
 
@@ -319,5 +365,32 @@ struct PlayerConfigTurnCache {
         }
     }
 };
+
+// Fast-false short-circuit verdict for Player::Techs::HasTech (0x333ea0) and
+// Player::Culture::HasCivic (0x281950).
+enum class FastBoolResult : uint8_t {
+    KnownFalse = 0,
+    CallVanilla = 1,
+};
+
+// Evaluates the O(1) fast-false short-circuit against a Firaxis FAutoVar<CivVector<bool>>
+// (data pointer at `arrOff`, uint32_t count at `countOff`).
+// If `maxDirectCount != 0` and `count > maxDirectCount`, falls back to vanilla (used for
+// HasCivic so Types::GetIndex_8 is guaranteed to remain in its direct-index regime <= 0x7ff).
+inline FastBoolResult CheckPlayerBoolFastFalse(const void* self, int32_t id,
+                                               size_t arrOff, size_t countOff,
+                                               uint32_t maxDirectCount = 0u) noexcept {
+    if (!self) return FastBoolResult::CallVanilla;
+    if (id == -1) return FastBoolResult::KnownFalse;
+    const auto* sb = static_cast<const uint8_t*>(self);
+    const uint32_t count = *reinterpret_cast<const uint32_t*>(sb + countOff);
+    if (static_cast<uint32_t>(id) >= count) return FastBoolResult::KnownFalse;
+    if (maxDirectCount != 0u && count > maxDirectCount) return FastBoolResult::CallVanilla;
+    const uint8_t* arr = *reinterpret_cast<const uint8_t* const*>(sb + arrOff);
+    if (__builtin_expect(arr != nullptr && arr[id] == 0u, 1)) {
+        return FastBoolResult::KnownFalse;
+    }
+    return FastBoolResult::CallVanilla;
+}
 
 }  // namespace civ6perf::core_lookup_fast

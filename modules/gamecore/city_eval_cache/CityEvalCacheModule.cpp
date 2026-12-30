@@ -83,7 +83,8 @@ typedef void*(__fastcall* FnGetCityAt)(const int32_t* coord);
 typedef void*(__fastcall* FnGetPlotByCoord)(void* map, const int32_t* coord);
 typedef void(__fastcall* FnStdFuncDelete)(void* impl, uint8_t dealloc);
 typedef int32_t*(__fastcall* FnYieldBonus)(void* grandStrat, int32_t* outVal, int32_t yieldType);
-typedef int32_t(__fastcall* FnGetDistProdCost)(void* buildQueue, int32_t districtType, int32_t flag);
+typedef int32_t(__fastcall* FnGetDistProdCost)(void* buildQueue, int32_t districtType,
+                                               int32_t featureType, int32_t resourceType);
 typedef int32_t(__fastcall* FnGetHousing)(void* cityGrowth);
 
 static constexpr const char* kMod = "CityEvalCache";
@@ -752,19 +753,22 @@ static int32_t* __fastcall Detour_YieldBonus(void* grandStrat, int32_t* outVal, 
     return g_origYieldBonus(grandStrat, outVal, yieldType);
 }
 
-static int32_t __fastcall Detour_GetDistrictProductionCost(void* buildQueue, int32_t districtType, int32_t flag) {
+static int32_t __fastcall Detour_GetDistrictProductionCost(void* buildQueue, int32_t districtType,
+                                                           int32_t featureType, int32_t resourceType) {
     JobCache* c = CurrentJobCache();
     if (__builtin_expect(!c || !buildQueue, 1)) {
-        return g_origGetDistProdCost(buildQueue, districtType, flag);
+        return g_origGetDistProdCost(buildQueue, districtType, featureType, resourceType);
     }
 
-    const DistProdCostKey key{ reinterpret_cast<uintptr_t>(buildQueue), districtType, flag };
+    const DistProdCostKey key{
+        reinterpret_cast<uintptr_t>(buildQueue), districtType, featureType, resourceType
+    };
     const uint64_t h = key.Hash();
     int32_t cached = 0;
     if (c->distProdCost.Find(c->gen, key, h, &cached)) {
         ++c->cntDistProdCost.hits;
         if (ConsumeVerifyBudget()) {
-            const int32_t actual = g_origGetDistProdCost(buildQueue, districtType, flag);
+            const int32_t actual = g_origGetDistProdCost(buildQueue, districtType, featureType, resourceType);
             if (actual != cached) {
                 ++c->cntDistProdCost.mismatches;
                 return actual;
@@ -774,7 +778,7 @@ static int32_t __fastcall Detour_GetDistrictProductionCost(void* buildQueue, int
     }
 
     ++c->cntDistProdCost.misses;
-    const int32_t res = g_origGetDistProdCost(buildQueue, districtType, flag);
+    const int32_t res = g_origGetDistProdCost(buildQueue, districtType, featureType, resourceType);
     c->distProdCost.Insert(c->gen, key, h, res);
     return res;
 }

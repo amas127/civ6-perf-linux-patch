@@ -1,13 +1,15 @@
 // CoreLookupModule - Lock-free O(1) lookup accelerators for hot GameCore_XP2 queries:
-//   1) Map::Terrain::CoastalLowlandDataModel::IsFlooded (0x7392e0):
-//        Replaces O(N) linear scan over all coastal lowland plots with an O(1) plotIdx -> entry
-//        index while always reading the live isFlooded byte (+0x1a).
+//   1) Map::Terrain::CoastalLowlandDataModel::{GetCoastalLowLand, GetCoastalLowlandType,
+//        IsFlooded, IsProtected, IsSubmerged} (0x738e70, 0x738ea0, 0x7392e0, 0x7393d0, 0x739400):
+//        Replaces O(N) linear scans over all coastal lowland plots with a single shared O(1)
+//        plotIdx -> entry index (zero extra memory) while always reading live entry fields.
 //   2) Game::Techs::GetTechNode (0x1c8b00):
 //        Replaces the O(N) fallback linear scan on non-identity tech/civic tables with an O(1)
 //        flat index while returning the live TechNode*.
-//   3) Player::Techs::HasTech (0x333ea0):
-//        Fast-false short-circuit reading Player::Techs::hasTech[techId] BEFORE calling
-//        Game::Techs::Edit() -> Game::Techs::HasTech() -> GetTechNode() (eliminates ~90% of calls).
+//   3) Player::Techs::HasTech (0x333ea0) & Player::Culture::HasCivic (0x281950):
+//        Fast-false short-circuits reading m_abHasTech[techId] (+0x138/+0x148) and
+//        m_abHasCivic[civicId] (+0x358/+0x368) BEFORE calling Game::*::Edit() -> HasTech()
+//        -> GetTechNode() (eliminates ~90% of calls).
 //   4) Configuration::Player::Instance::{GetCivilizationLevelTypeID, GetCivilizationTypeID,
 //        GetLeaderTypeID} (0x169cc0, 0x169db0, 0x169ff0):
 //        Lock-free seqlock per-turn cache eliminating repeated TypedVariantMap::FindVariant calls
@@ -35,21 +37,26 @@ namespace {
 
 using namespace civ6perf::gamecore;
 
-typedef uint8_t(__fastcall* FnIsFlooded)(const void* self, int32_t plotIdx);
+typedef const void*(__fastcall* FnGetCoastalLowLand)(const void* self, int32_t plotIdx);
+typedef int32_t(__fastcall* FnGetCoastalLowlandType)(const void* self, int32_t plotIdx);
+typedef uint8_t(__fastcall* FnCoastalBool)(const void* self, int32_t plotIdx);
 typedef const void*(__fastcall* FnGetTechNode)(const void* self, int32_t id);
-typedef uint8_t(__fastcall* FnPlayerHasTech)(const void* self, int32_t techId);
+typedef uint8_t(__fastcall* FnPlayerHasFlag)(const void* self, int32_t id);
 typedef int32_t(__fastcall* FnCfgPlayerGetId)(const void* cfgPlayer);
 
 static constexpr const char* kMod = "CoreLookupFast";
 
-// Verified struct offsets from GameCore_XP2_FinalRelease.dll disassembly:
-static constexpr size_t kOffCoastalBegin    = 0x38;
-static constexpr size_t kOffCoastalEnd      = 0x40;
-static constexpr size_t kOffTechNodesBegin  = 0xb8;
-static constexpr size_t kOffTechNodesEnd    = 0xc0;
-static constexpr size_t kOffPlayerTechArr   = 0x138;
-static constexpr size_t kOffPlayerTechCount = 0x148;
-static constexpr size_t kOffCfgVariantMap   = 0x10;
+// Verified struct offsets from GameCore_XP2_FinalRelease.dll disassembly & symdb AOBs:
+static constexpr size_t   kOffCoastalBegin     = 0x38;
+static constexpr size_t   kOffCoastalEnd       = 0x40;
+static constexpr size_t   kOffTechNodesBegin   = 0xb8;
+static constexpr size_t   kOffTechNodesEnd     = 0xc0;
+static constexpr size_t   kOffPlayerTechArr    = 0x138;
+static constexpr size_t   kOffPlayerTechCount  = 0x148;
+static constexpr size_t   kOffPlayerCivicArr   = 0x358;
+static constexpr size_t   kOffPlayerCivicCount = 0x368;
+static constexpr uint32_t kMaxDirectCivicCount = 0x800u;  // Types::GetIndex_8 direct-index bound (<= 0x7ff)
+static constexpr size_t   kOffCfgVariantMap    = 0x10;
 
 static Logger* g_log = nullptr;
 static bool g_cfgEnable = true;
@@ -61,12 +68,17 @@ static std::atomic<uint64_t> g_verifyMismatches{0};
 
 static void* const volatile* g_ppCurrentGame = nullptr;
 
-static FnIsFlooded      g_origIsFlooded = nullptr;
-static FnGetTechNode    g_origGetTechNode = nullptr;
-static FnPlayerHasTech  g_origPlayerHasTech = nullptr;
-static FnCfgPlayerGetId g_origCfgCivLevel = nullptr;
-static FnCfgPlayerGetId g_origCfgCivType = nullptr;
-static FnCfgPlayerGetId g_origCfgLeaderType = nullptr;
+static FnGetCoastalLowLand     g_origGetCoastalLowLand = nullptr;
+static FnGetCoastalLowlandType g_origGetCoastalLowlandType = nullptr;
+static FnCoastalBool           g_origIsFlooded = nullptr;
+static FnCoastalBool           g_origIsProtected = nullptr;
+static FnCoastalBool           g_origIsSubmerged = nullptr;
+static FnGetTechNode           g_origGetTechNode = nullptr;
+static FnPlayerHasFlag         g_origPlayerHasTech = nullptr;
+static FnPlayerHasFlag         g_origPlayerHasCivic = nullptr;
+static FnCfgPlayerGetId        g_origCfgCivLevel = nullptr;
+static FnCfgPlayerGetId        g_origCfgCivType = nullptr;
+static FnCfgPlayerGetId        g_origCfgLeaderType = nullptr;
 
 // Trivially destructible POD globals (zero atexit destructors).
 static CoastalLowlandIndex<32768> g_floodIdx{};
@@ -84,6 +96,52 @@ inline bool ConsumeVerifyBudget() noexcept {
         }
     }
     return false;
+}
+
+static const void* __fastcall Detour_GetCoastalLowLand(const void* self, int32_t plotIdx) {
+    if (__builtin_expect(!g_active.load(std::memory_order_relaxed) || !self, 0)) {
+        return g_origGetCoastalLowLand(self, plotIdx);
+    }
+    const auto* sb = static_cast<const uint8_t*>(self);
+    const uint8_t* begin = *reinterpret_cast<const uint8_t* const*>(sb + kOffCoastalBegin);
+    const uint8_t* end   = *reinterpret_cast<const uint8_t* const*>(sb + kOffCoastalEnd);
+
+    const uint8_t* entry = nullptr;
+    if (__builtin_expect(g_floodIdx.LookupEntry(self, begin, end, plotIdx, &entry), 1)) {
+        if (__builtin_expect(g_verifyRemaining.load(std::memory_order_relaxed) > 0, 0) &&
+            ConsumeVerifyBudget()) {
+            const void* actual = g_origGetCoastalLowLand(self, plotIdx);
+            if (actual != static_cast<const void*>(entry)) {
+                g_verifyMismatches.fetch_add(1, std::memory_order_relaxed);
+                return actual;
+            }
+        }
+        return entry;
+    }
+    return g_origGetCoastalLowLand(self, plotIdx);
+}
+
+static int32_t __fastcall Detour_GetCoastalLowlandType(const void* self, int32_t plotIdx) {
+    if (__builtin_expect(!g_active.load(std::memory_order_relaxed) || !self, 0)) {
+        return g_origGetCoastalLowlandType(self, plotIdx);
+    }
+    const auto* sb = static_cast<const uint8_t*>(self);
+    const uint8_t* begin = *reinterpret_cast<const uint8_t* const*>(sb + kOffCoastalBegin);
+    const uint8_t* end   = *reinterpret_cast<const uint8_t* const*>(sb + kOffCoastalEnd);
+
+    int32_t res = -1;
+    if (__builtin_expect(g_floodIdx.LookupType(self, begin, end, plotIdx, &res), 1)) {
+        if (__builtin_expect(g_verifyRemaining.load(std::memory_order_relaxed) > 0, 0) &&
+            ConsumeVerifyBudget()) {
+            const int32_t actual = g_origGetCoastalLowlandType(self, plotIdx);
+            if (actual != res) {
+                g_verifyMismatches.fetch_add(1, std::memory_order_relaxed);
+                return actual;
+            }
+        }
+        return res;
+    }
+    return g_origGetCoastalLowlandType(self, plotIdx);
 }
 
 static uint8_t __fastcall Detour_IsFlooded(const void* self, int32_t plotIdx) {
@@ -107,6 +165,52 @@ static uint8_t __fastcall Detour_IsFlooded(const void* self, int32_t plotIdx) {
         return res;
     }
     return g_origIsFlooded(self, plotIdx);
+}
+
+static uint8_t __fastcall Detour_IsProtected(const void* self, int32_t plotIdx) {
+    if (__builtin_expect(!g_active.load(std::memory_order_relaxed) || !self, 0)) {
+        return g_origIsProtected(self, plotIdx);
+    }
+    const auto* sb = static_cast<const uint8_t*>(self);
+    const uint8_t* begin = *reinterpret_cast<const uint8_t* const*>(sb + kOffCoastalBegin);
+    const uint8_t* end   = *reinterpret_cast<const uint8_t* const*>(sb + kOffCoastalEnd);
+
+    uint8_t res = 0;
+    if (__builtin_expect(g_floodIdx.LookupProtected(self, begin, end, plotIdx, &res), 1)) {
+        if (__builtin_expect(g_verifyRemaining.load(std::memory_order_relaxed) > 0, 0) &&
+            ConsumeVerifyBudget()) {
+            const uint8_t actual = g_origIsProtected(self, plotIdx);
+            if ((actual != 0) != (res != 0)) {
+                g_verifyMismatches.fetch_add(1, std::memory_order_relaxed);
+                return actual;
+            }
+        }
+        return res;
+    }
+    return g_origIsProtected(self, plotIdx);
+}
+
+static uint8_t __fastcall Detour_IsSubmerged(const void* self, int32_t plotIdx) {
+    if (__builtin_expect(!g_active.load(std::memory_order_relaxed) || !self, 0)) {
+        return g_origIsSubmerged(self, plotIdx);
+    }
+    const auto* sb = static_cast<const uint8_t*>(self);
+    const uint8_t* begin = *reinterpret_cast<const uint8_t* const*>(sb + kOffCoastalBegin);
+    const uint8_t* end   = *reinterpret_cast<const uint8_t* const*>(sb + kOffCoastalEnd);
+
+    uint8_t res = 0;
+    if (__builtin_expect(g_floodIdx.LookupSubmerged(self, begin, end, plotIdx, &res), 1)) {
+        if (__builtin_expect(g_verifyRemaining.load(std::memory_order_relaxed) > 0, 0) &&
+            ConsumeVerifyBudget()) {
+            const uint8_t actual = g_origIsSubmerged(self, plotIdx);
+            if ((actual != 0) != (res != 0)) {
+                g_verifyMismatches.fetch_add(1, std::memory_order_relaxed);
+                return actual;
+            }
+        }
+        return res;
+    }
+    return g_origIsSubmerged(self, plotIdx);
 }
 
 static const void* __fastcall Detour_GetTechNode(const void* self, int32_t id) {
@@ -136,12 +240,10 @@ static uint8_t __fastcall Detour_PlayerHasTech(const void* self, int32_t techId)
     if (__builtin_expect(!g_active.load(std::memory_order_relaxed) || !self, 0)) {
         return g_origPlayerHasTech(self, techId);
     }
-    if (techId == -1) return 0;
-    const auto* sb = static_cast<const uint8_t*>(self);
-    const uint32_t count = *reinterpret_cast<const uint32_t*>(sb + kOffPlayerTechCount);
-    if (static_cast<uint32_t>(techId) >= count) return 0;
-    const uint8_t* arr = *reinterpret_cast<const uint8_t* const*>(sb + kOffPlayerTechArr);
-    if (__builtin_expect(arr != nullptr && arr[techId] == 0, 1)) {
+    if (__builtin_expect(
+            CheckPlayerBoolFastFalse(self, techId, kOffPlayerTechArr, kOffPlayerTechCount) ==
+                FastBoolResult::KnownFalse,
+            1)) {
         if (__builtin_expect(g_verifyRemaining.load(std::memory_order_relaxed) > 0, 0) &&
             ConsumeVerifyBudget()) {
             const uint8_t actual = g_origPlayerHasTech(self, techId);
@@ -153,6 +255,27 @@ static uint8_t __fastcall Detour_PlayerHasTech(const void* self, int32_t techId)
         return 0;
     }
     return g_origPlayerHasTech(self, techId);
+}
+
+static uint8_t __fastcall Detour_PlayerHasCivic(const void* self, int32_t civicId) {
+    if (__builtin_expect(!g_active.load(std::memory_order_relaxed) || !self, 0)) {
+        return g_origPlayerHasCivic(self, civicId);
+    }
+    if (__builtin_expect(
+            CheckPlayerBoolFastFalse(self, civicId, kOffPlayerCivicArr, kOffPlayerCivicCount,
+                                     kMaxDirectCivicCount) == FastBoolResult::KnownFalse,
+            1)) {
+        if (__builtin_expect(g_verifyRemaining.load(std::memory_order_relaxed) > 0, 0) &&
+            ConsumeVerifyBudget()) {
+            const uint8_t actual = g_origPlayerHasCivic(self, civicId);
+            if (actual != 0) {
+                g_verifyMismatches.fetch_add(1, std::memory_order_relaxed);
+                return actual;
+            }
+        }
+        return 0;
+    }
+    return g_origPlayerHasCivic(self, civicId);
 }
 
 template <PlayerConfigTurnCache<256>& Cache>
@@ -205,7 +328,7 @@ class CoreLookupModule final : public IPerfModule {
 public:
     const char* Name() const override { return kMod; }
     const char* Description() const override {
-        return "O(1) CoastalLowland IsFlooded, TechNode index, fast-false HasTech, and PlayerConfig ID caches";
+        return "O(1) CoastalLowland getters (5x), TechNode index, fast-false HasTech/HasCivic, and PlayerConfig ID caches";
     }
     ModuleDomain Domain() const override { return ModuleDomain::GameCore; }
     int Priority() const override { return 28; }
@@ -229,9 +352,16 @@ public:
         }
         std::string f;
         bool ok = true;
+        ok &= VerifyPrologue(ctx.image, kP_CL_GetCoastalLowLand, &f);
+        ok &= VerifyPrologue(ctx.image, kP_CL_GetCoastalLowlandType, &f);
         ok &= VerifyPrologue(ctx.image, kP_CL_IsFlooded, &f);
+        ok &= VerifyPrologue(ctx.image, kP_CL_IsProtected, &f);
+        ok &= VerifyPrologue(ctx.image, kP_CL_IsSubmerged, &f);
         ok &= VerifyPrologue(ctx.image, kP_CL_GetTechNode, &f);
         ok &= VerifyPrologue(ctx.image, kP_IT_HasTech, &f);
+        ok &= VerifyPrologue(ctx.image, kP_IT_HasCivic, &f);
+        ok &= VerifySite(ctx.image, "CL_HasCivicCount", &f);
+        ok &= VerifySite(ctx.image, "CL_HasCivicArr", &f);
         ok &= VerifyPrologue(ctx.image, kP_CL_CfgGetCivLevel, &f);
         ok &= VerifyPrologue(ctx.image, kP_CL_CfgGetCivType, &f);
         ok &= VerifyPrologue(ctx.image, kP_CL_CfgGetLeaderType, &f);
@@ -258,9 +388,33 @@ public:
         int hooked = 0;
         std::string reason;
         if (ctx.mux->InstallExclusive(
+                ctx.image.MutPtr(kPrologues[kP_CL_GetCoastalLowLand].rva),
+                reinterpret_cast<void*>(&Detour_GetCoastalLowLand),
+                reinterpret_cast<void**>(&g_origGetCoastalLowLand), kMod, &reason)) {
+            ++hooked;
+        }
+        if (ctx.mux->InstallExclusive(
+                ctx.image.MutPtr(kPrologues[kP_CL_GetCoastalLowlandType].rva),
+                reinterpret_cast<void*>(&Detour_GetCoastalLowlandType),
+                reinterpret_cast<void**>(&g_origGetCoastalLowlandType), kMod, &reason)) {
+            ++hooked;
+        }
+        if (ctx.mux->InstallExclusive(
                 ctx.image.MutPtr(kPrologues[kP_CL_IsFlooded].rva),
                 reinterpret_cast<void*>(&Detour_IsFlooded),
                 reinterpret_cast<void**>(&g_origIsFlooded), kMod, &reason)) {
+            ++hooked;
+        }
+        if (ctx.mux->InstallExclusive(
+                ctx.image.MutPtr(kPrologues[kP_CL_IsProtected].rva),
+                reinterpret_cast<void*>(&Detour_IsProtected),
+                reinterpret_cast<void**>(&g_origIsProtected), kMod, &reason)) {
+            ++hooked;
+        }
+        if (ctx.mux->InstallExclusive(
+                ctx.image.MutPtr(kPrologues[kP_CL_IsSubmerged].rva),
+                reinterpret_cast<void*>(&Detour_IsSubmerged),
+                reinterpret_cast<void**>(&g_origIsSubmerged), kMod, &reason)) {
             ++hooked;
         }
         if (ctx.mux->InstallExclusive(
@@ -273,6 +427,12 @@ public:
                 ctx.image.MutPtr(kPrologues[kP_IT_HasTech].rva),
                 reinterpret_cast<void*>(&Detour_PlayerHasTech),
                 reinterpret_cast<void**>(&g_origPlayerHasTech), kMod, &reason)) {
+            ++hooked;
+        }
+        if (ctx.mux->InstallExclusive(
+                ctx.image.MutPtr(kPrologues[kP_IT_HasCivic].rva),
+                reinterpret_cast<void*>(&Detour_PlayerHasCivic),
+                reinterpret_cast<void**>(&g_origPlayerHasCivic), kMod, &reason)) {
             ++hooked;
         }
         if (ctx.mux->InstallExclusive(
@@ -301,7 +461,7 @@ public:
 
         g_active.store(true, std::memory_order_release);
         char buf[96];
-        snprintf(buf, sizeof buf, "active (%d/6 hooks, Verify=%d)", hooked, g_cfgVerify);
+        snprintf(buf, sizeof buf, "active (%d/11 hooks, Verify=%d)", hooked, g_cfgVerify);
         detail = buf;
         return ModuleStatus::Active;
     }

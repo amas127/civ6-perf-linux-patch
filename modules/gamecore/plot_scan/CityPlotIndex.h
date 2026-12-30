@@ -206,6 +206,13 @@ struct CityPlotIndex {
             if (oldOwn != defOwner || oldCid != defCity) {
                 if (Bucket* ob = FindBucket(oldOwn, oldCid)) {
                     BucketRemoveDesc(ob, static_cast<int32_t>(idx));
+                    if (ob->count == 0) {
+                        std::free(ob->plots);
+                        ob->plots = nullptr;
+                        ob->cap = 0;
+                        ob->state = 2;  // tombstone: reused by FindOrInsertBucket & compacted by EnsureBucketCap
+                        if (bucketLive > 0) --bucketLive;
+                    }
                 }
             }
             if (newOwn != defOwner || newCid != defCity) {

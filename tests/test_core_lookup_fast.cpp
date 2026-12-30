@@ -21,15 +21,20 @@ static int g_failures = 0;
     } while (0)
 
 struct FakeCoastalEntry {
-    int32_t pad0;
+    int32_t type;
     int32_t plotIdx;
     uint8_t mid[0x12];
     uint8_t isFlooded;
-    uint8_t tail[5];
+    uint8_t isSubmerged;
+    uint8_t isProtected;
+    uint8_t tail[3];
 };
 static_assert(sizeof(FakeCoastalEntry) == 0x20, "FakeCoastalEntry stride must be 0x20");
+static_assert(offsetof(FakeCoastalEntry, type) == 0x00, "type offset");
 static_assert(offsetof(FakeCoastalEntry, plotIdx) == 0x04, "plotIdx offset");
 static_assert(offsetof(FakeCoastalEntry, isFlooded) == 0x1a, "isFlooded offset");
+static_assert(offsetof(FakeCoastalEntry, isSubmerged) == 0x1b, "isSubmerged offset");
+static_assert(offsetof(FakeCoastalEntry, isProtected) == 0x1c, "isProtected offset");
 
 struct FakeTechNode {
     int32_t id;
@@ -45,41 +50,121 @@ static void TestCoastalLowlandIndex() {
     std::vector<FakeCoastalEntry> vec(300);
     std::memset(vec.data(), 0, vec.size() * sizeof(FakeCoastalEntry));
     for (size_t i = 0; i < vec.size(); ++i) {
+        vec[i].type = static_cast<int32_t>(i % 3);
         vec[i].plotIdx = static_cast<int32_t>(i * 19 + 7);
         vec[i].isFlooded = static_cast<uint8_t>((i % 5 == 0) ? 1 : 0);
+        vec[i].isSubmerged = static_cast<uint8_t>((i % 7 == 0) ? 1 : 0);
+        vec[i].isProtected = static_cast<uint8_t>((i % 4 == 0) ? 1 : 0);
     }
+    // Append a duplicate plotIdx with different flags -> first entry must win!
+    FakeCoastalEntry dup{};
+    dup.type = 99;
+    dup.plotIdx = vec[3].plotIdx;
+    dup.isFlooded = 1;
+    dup.isSubmerged = 1;
+    dup.isProtected = 1;
+    vec.push_back(dup);
 
     const uint8_t* begin = reinterpret_cast<const uint8_t*>(vec.data());
     const uint8_t* end = reinterpret_cast<const uint8_t*>(vec.data() + vec.size());
     const void* self = reinterpret_cast<const void*>(0x12340000);
 
-    // Empty range returns 0 immediately.
+    // Empty range returns nullptr / -1 / 0 immediately.
     uint8_t out = 99;
-    CHECK(idx.Lookup(self, begin, begin, 7, &out) && out == 0, "empty vector -> 0");
+    int32_t outType = 99;
+    const uint8_t* outEntry = reinterpret_cast<const uint8_t*>(0x1);
+    CHECK(idx.LookupEntry(self, begin, begin, 7, &outEntry) && outEntry == nullptr, "empty vector -> nullptr");
+    CHECK(idx.LookupType(self, begin, begin, 7, &outType) && outType == -1, "empty vector -> -1");
+    CHECK(idx.Lookup(self, begin, begin, 7, &out) && out == 0, "empty vector -> 0 flooded");
+    CHECK(idx.LookupSubmerged(self, begin, begin, 7, &out) && out == 0, "empty vector -> 0 submerged");
+    CHECK(idx.LookupProtected(self, begin, begin, 7, &out) && out == 0, "empty vector -> 0 protected");
 
     // Exhaustive differential check against vanilla linear scan over 6,000 plots.
     for (int32_t p = 0; p < 6000; ++p) {
-        uint8_t van = 0;
+        const FakeCoastalEntry* vanEntry = nullptr;
         for (const auto& e : vec) {
             if (e.plotIdx == p) {
-                van = e.isFlooded;
+                vanEntry = &e;
                 break;
             }
         }
-        uint8_t fast = 99;
-        CHECK(idx.Lookup(self, begin, end, p, &fast), "Lookup must succeed");
-        CHECK(fast == van, "IsFlooded must match vanilla exactly");
+        const uint8_t* fastEntry = nullptr;
+        int32_t fastType = 99;
+        uint8_t fastFlood = 99, fastSubm = 99, fastProt = 99;
+        CHECK(idx.LookupEntry(self, begin, end, p, &fastEntry), "LookupEntry must succeed");
+        CHECK(idx.LookupType(self, begin, end, p, &fastType), "LookupType must succeed");
+        CHECK(idx.Lookup(self, begin, end, p, &fastFlood), "Lookup must succeed");
+        CHECK(idx.LookupSubmerged(self, begin, end, p, &fastSubm), "LookupSubmerged must succeed");
+        CHECK(idx.LookupProtected(self, begin, end, p, &fastProt), "LookupProtected must succeed");
+        CHECK(fastEntry == reinterpret_cast<const uint8_t*>(vanEntry), "GetCoastalLowLand must match vanilla");
+        CHECK(fastType == (vanEntry ? vanEntry->type : -1), "GetCoastalLowlandType must match vanilla");
+        CHECK(fastFlood == (vanEntry ? vanEntry->isFlooded : 0), "IsFlooded must match vanilla");
+        CHECK(fastSubm == (vanEntry ? vanEntry->isSubmerged : 0), "IsSubmerged must match vanilla");
+        CHECK(fastProt == (vanEntry ? vanEntry->isProtected : 0), "IsProtected must match vanilla");
     }
 
-    // Mutate live isFlooded byte in-place (sea-level rise!) -> must reflect immediately without rebuild!
+    // Mutate all live fields in-place (sea-level rise + Flood Barrier) -> must reflect immediately without rebuild!
+    vec[1].type = 2;
     vec[1].isFlooded = 1;
+    vec[1].isSubmerged = 1;
+    vec[1].isProtected = 1;
     uint8_t live = 0;
+    int32_t liveType = -1;
+    CHECK(idx.LookupType(self, begin, end, vec[1].plotIdx, &liveType) && liveType == 2,
+          "in-place type mutation must be visible immediately");
     CHECK(idx.Lookup(self, begin, end, vec[1].plotIdx, &live) && live == 1,
           "in-place isFlooded mutation must be visible immediately");
+    CHECK(idx.LookupSubmerged(self, begin, end, vec[1].plotIdx, &live) && live == 1,
+          "in-place isSubmerged mutation must be visible immediately");
+    CHECK(idx.LookupProtected(self, begin, end, vec[1].plotIdx, &live) && live == 1,
+          "in-place isProtected mutation must be visible immediately");
 
-    // Out-of-range plotIdx must cleanly request fallback.
+    // Out-of-range plotIdx must cleanly request fallback across all 5 accessors.
+    CHECK(!idx.LookupEntry(self, begin, end, -1, &outEntry), "negative plotIdx falls back");
+    CHECK(!idx.LookupType(self, begin, end, 40000, &outType), "plotIdx >= MaxPlots falls back");
     CHECK(!idx.Lookup(self, begin, end, -1, &live), "negative plotIdx falls back");
-    CHECK(!idx.Lookup(self, begin, end, 40000, &live), "plotIdx >= MaxPlots falls back");
+    CHECK(!idx.LookupSubmerged(self, begin, end, 40000, &live), "plotIdx >= MaxPlots falls back");
+    CHECK(!idx.LookupProtected(self, begin, end, -5, &live), "negative plotIdx falls back");
+}
+
+static void TestPlayerBoolFastFalse() {
+    alignas(16) uint8_t fakeCulture[0x380]{};
+    uint8_t flags[64]{};
+    flags[5] = 1;
+    flags[42] = 1;
+
+    constexpr size_t kArrOff = 0x358;
+    constexpr size_t kCntOff = 0x368;
+    constexpr uint32_t kMaxDirect = 0x800u;
+
+    *reinterpret_cast<const uint8_t**>(fakeCulture + kArrOff) = flags;
+    *reinterpret_cast<uint32_t*>(fakeCulture + kCntOff) = 64u;
+
+    CHECK(CheckPlayerBoolFastFalse(nullptr, 0, kArrOff, kCntOff, kMaxDirect) == FastBoolResult::CallVanilla,
+          "null self -> CallVanilla");
+    CHECK(CheckPlayerBoolFastFalse(fakeCulture, -1, kArrOff, kCntOff, kMaxDirect) == FastBoolResult::KnownFalse,
+          "id == -1 -> KnownFalse");
+    CHECK(CheckPlayerBoolFastFalse(fakeCulture, -5, kArrOff, kCntOff, kMaxDirect) == FastBoolResult::KnownFalse,
+          "negative id -> KnownFalse (unsigned jae)");
+    CHECK(CheckPlayerBoolFastFalse(fakeCulture, 64, kArrOff, kCntOff, kMaxDirect) == FastBoolResult::KnownFalse,
+          "id == count -> KnownFalse");
+    CHECK(CheckPlayerBoolFastFalse(fakeCulture, 0, kArrOff, kCntOff, kMaxDirect) == FastBoolResult::KnownFalse,
+          "unresearched civic -> KnownFalse");
+    CHECK(CheckPlayerBoolFastFalse(fakeCulture, 5, kArrOff, kCntOff, kMaxDirect) == FastBoolResult::CallVanilla,
+          "researched civic -> CallVanilla");
+    CHECK(CheckPlayerBoolFastFalse(fakeCulture, 42, kArrOff, kCntOff, kMaxDirect) == FastBoolResult::CallVanilla,
+          "researched civic 42 -> CallVanilla");
+
+    // Null array pointer must fall back to vanilla.
+    *reinterpret_cast<const uint8_t**>(fakeCulture + kArrOff) = nullptr;
+    CHECK(CheckPlayerBoolFastFalse(fakeCulture, 0, kArrOff, kCntOff, kMaxDirect) == FastBoolResult::CallVanilla,
+          "null arr -> CallVanilla");
+
+    // Count > kMaxDirect (0x800) must fall back to vanilla so hash-index path isn't bypassed.
+    *reinterpret_cast<const uint8_t**>(fakeCulture + kArrOff) = flags;
+    *reinterpret_cast<uint32_t*>(fakeCulture + kCntOff) = 0x801u;
+    CHECK(CheckPlayerBoolFastFalse(fakeCulture, 0, kArrOff, kCntOff, kMaxDirect) == FastBoolResult::CallVanilla,
+          "count > maxDirectCount -> CallVanilla");
 }
 
 static void TestTechNodeIndex() {
@@ -177,6 +262,7 @@ static void TestPlayerConfigTurnCache() {
 
 int main() {
     TestCoastalLowlandIndex();
+    TestPlayerBoolFastFalse();
     TestTechNodeIndex();
     TestPlayerConfigTurnCache();
 

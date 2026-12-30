@@ -239,17 +239,22 @@ inline uint64_t HashCompactAdjKey(uint32_t key32) noexcept {
 struct DistProdCostKey {
     uintptr_t buildQueue;
     int32_t districtType;
-    int32_t flag;
+    int32_t featureType;
+    int32_t resourceType;
 
     bool operator==(const DistProdCostKey& o) const noexcept {
-        return districtType == o.districtType && flag == o.flag && buildQueue == o.buildQueue;
+        return districtType == o.districtType &&
+               featureType == o.featureType &&
+               resourceType == o.resourceType &&
+               buildQueue == o.buildQueue;
     }
 
     uint64_t Hash() const noexcept {
-        const uint64_t k = (buildQueue >> 4) ^
-                           (static_cast<uint64_t>(static_cast<uint32_t>(districtType)) << 24) ^
-                           (static_cast<uint64_t>(static_cast<uint32_t>(flag)) << 48);
-        return (k * 0xBF58476D1CE4E5B9ULL) >> 24;
+        const uint64_t lo = static_cast<uint64_t>(static_cast<uint32_t>(districtType)) |
+                            (static_cast<uint64_t>(static_cast<uint32_t>(featureType)) << 32);
+        const uint64_t hi = (buildQueue >> 4) ^
+                            (static_cast<uint64_t>(static_cast<uint32_t>(resourceType)) * 0x9E3779B97F4A7C15ULL);
+        return HashCombine(hi, lo);
     }
 };
 

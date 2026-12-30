@@ -405,4 +405,25 @@ else()
     target_include_directories(test_allocator_fast PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     target_compile_options(test_allocator_fast PRIVATE ${HOST_TEST_FLAGS})
     add_test(NAME global_allocator_fast COMMAND test_allocator_fast)
+
+    # Optional Catch2 v3 test & benchmark suite (auto-discovered from superproject third-party/Catch2).
+    if(NOT DEFINED CIV6_PERF_CATCH2_DIR)
+        if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../third-party/Catch2/CMakeLists.txt")
+            set(CIV6_PERF_CATCH2_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../third-party/Catch2")
+        elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/Catch2/CMakeLists.txt")
+            set(CIV6_PERF_CATCH2_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/Catch2")
+        endif()
+    endif()
+
+    if(DEFINED CIV6_PERF_CATCH2_DIR AND EXISTS "${CIV6_PERF_CATCH2_DIR}/CMakeLists.txt")
+        add_subdirectory("${CIV6_PERF_CATCH2_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/Catch2" EXCLUDE_FROM_ALL)
+
+        add_executable(civ6perf_catch2_tests
+            tests/test_catch2_suite.cpp
+        )
+        target_include_directories(civ6perf_catch2_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+        target_compile_options(civ6perf_catch2_tests PRIVATE ${HOST_TEST_FLAGS} -pthread)
+        target_link_libraries(civ6perf_catch2_tests PRIVATE Catch2::Catch2WithMain pthread)
+        add_test(NAME catch2_suite COMMAND civ6perf_catch2_tests "~[bench]")
+    endif()
 endif()

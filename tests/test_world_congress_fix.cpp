@@ -89,6 +89,123 @@ int main() {
     CHECK(!GuardGovSetDefault(govTarget, 2), "valid target vector must pass through to vanilla");
     CHECK(govChoices[2] == 9, "pass-through leaves choice untouched");
 
+    // 4. PrepareCalcWinningPlayer: comprehensive 0x3C5CAE & 0x3C736E crash-guard tests.
+    auto setPossTargets = [&](uint8_t* tgt, size_t p, void* data, uint32_t count) {
+        *reinterpret_cast<void**>(tgt + kOffGovTargets + p * kGovTargetStride) = data;
+        *reinterpret_cast<uint32_t*>(tgt + kOffGovTargets + p * kGovTargetStride + kOffVecSize) = count;
+    };
+
+    // 4a. Healthy resolution: zero bytes mutated on valid voters, default-vote major, or dead/minor slots.
+    {
+        alignas(16) uint8_t r[0x220]{};
+        alignas(16) uint8_t tgt[kOffGovTargets + kMaxPlayers * kGovTargetStride]{};
+        auto* ch = reinterpret_cast<int32_t*>(r + kOffResChoices);
+        auto* vt = reinterpret_cast<int32_t*>(r + kOffResVotes);
+        auto* wp = reinterpret_cast<int32_t*>(r + kOffResWinPlayer);
+        int32_t idx[kMaxPlayers];
+        for (size_t i = 0; i < kMaxPlayers; ++i) idx[i] = -1;
+
+        setPossTargets(tgt, 0, dummyData, 2);
+        setPossTargets(tgt, 1, dummyData, 2);
+        setPossTargets(tgt, 2, dummyData, 2);
+        ch[0] = 1; vt[0] = 3; idx[0] = 0;
+        ch[1] = 2; vt[1] = 2; idx[1] = 1;
+        // Player 2 didn't vote (votes=0) and has possible targets; slots 3..63 are non-major/dead.
+        *wp = 99;
+        CalcWinPrepStats st{};
+        const bool abort = PrepareCalcWinningPlayer(r, tgt, 4, idx, 0b111ULL, &st);
+        CHECK(!abort, "healthy resolution must not abort");
+        CHECK(st.sanitizedVotes == 0u && st.emptyTargetSuppressed == 0u, "healthy resolution must not sanitize or suppress");
+        CHECK(st.validVoters == 2u && st.validVotes == 5u, "valid voter/vote counts match");
+        CHECK(vt[2] == 0 && ch[2] == 0, "non-voting major with possible targets left untouched");
+        CHECK(vt[10] == 0 && ch[10] == 0, "dead/minor slots left completely untouched");
+        CHECK(*wp == 99, "healthy resolution leaves winningPlayer untouched");
+    }
+
+    // 4b. numTargets <= 0 aborts immediately (prevents 0x3C5CAE OOB even with alive majors).
+    {
+        alignas(16) uint8_t r[0x220]{};
+        alignas(16) uint8_t tgt[kOffGovTargets + kMaxPlayers * kGovTargetStride]{};
+        auto* wp = reinterpret_cast<int32_t*>(r + kOffResWinPlayer);
+        int32_t idx[kMaxPlayers]{};
+        setPossTargets(tgt, 0, dummyData, 2);
+        *wp = 5;
+        CHECK(PrepareCalcWinningPlayer(r, tgt, 0, idx, 0b1ULL), "numTargets == 0 must abort");
+        CHECK(*wp == -1, "numTargets == 0 must set winningPlayer = -1");
+        *wp = 5;
+        CHECK(PrepareCalcWinningPlayer(r, nullptr, 4, idx, 0b1ULL), "null targetObj must abort");
+        CHECK(*wp == -1, "null targetObj must set winningPlayer = -1");
+    }
+
+    // 4c. Partial empty m_aPossibleTargets[p] (e.g. WC_RES_WORLD_IDEOLOGY with Chiefdom player):
+    //     Player 0 has valid targets; Player 1 is alive major with empty targets (0 votes);
+    //     Player 2 voted with out-of-range tgtIdx=-1 and empty targets;
+    //     Player 3 voted with out-of-range tgtIdx=99 and valid targets;
+    //     Player 4 had negative votes and valid targets;
+    //     Player 5 had negative votes and empty targets (alive major).
+    {
+        alignas(16) uint8_t r[0x220]{};
+        alignas(16) uint8_t tgt[kOffGovTargets + kMaxPlayers * kGovTargetStride]{};
+        auto* ch = reinterpret_cast<int32_t*>(r + kOffResChoices);
+        auto* vt = reinterpret_cast<int32_t*>(r + kOffResVotes);
+        int32_t idx[kMaxPlayers];
+        for (size_t i = 0; i < kMaxPlayers; ++i) idx[i] = -1;
+
+        setPossTargets(tgt, 0, dummyData, 2);
+        setPossTargets(tgt, 3, dummyData, 2);
+        setPossTargets(tgt, 4, dummyData, 2);
+
+        ch[0] = 1; vt[0] = 1; idx[0] = 0;    // valid
+        ch[1] = 0; vt[1] = 0; idx[1] = -1;   // alive major, empty targets, 0 votes -> (1, 0)
+        ch[2] = 1; vt[2] = 2; idx[2] = -1;   // invalid tgtIdx, empty targets -> (1, 0)
+        ch[3] = 2; vt[3] = 2; idx[3] = 99;   // invalid tgtIdx, valid targets -> (0, 0) default vote
+        ch[4] = 1; vt[4] = -3; idx[4] = 0;   // negative votes, valid targets -> (0, 0)
+        ch[5] = 2; vt[5] = -1; idx[5] = -1;  // negative votes, empty targets (alive major) -> (1, 0)
+
+        CalcWinPrepStats st{};
+        const uint64_t aliveMask = 0b111111ULL;
+        const bool abort = PrepareCalcWinningPlayer(r, tgt, 4, idx, aliveMask, &st);
+        CHECK(!abort, "partial valid targets must allow resolution to proceed safely");
+        CHECK(ch[0] == 1 && vt[0] == 1, "valid voter 0 preserved");
+        CHECK(vt[1] == 1 && ch[1] == 0, "empty-target alive major 1 suppressed with (1, 0)");
+        CHECK(vt[2] == 1 && ch[2] == 0, "empty-target OOB voter 2 suppressed with (1, 0)");
+        CHECK(vt[3] == 0 && ch[3] == 0, "has-target OOB voter 3 reset to (0, 0) for default vote");
+        CHECK(vt[4] == 0 && ch[4] == 0, "has-target negative voter 4 reset to (0, 0)");
+        CHECK(vt[5] == 1 && ch[5] == 0, "empty-target negative alive major 5 suppressed with (1, 0)");
+        CHECK(vt[6] == 0 && ch[6] == 0, "non-major slot 6 untouched");
+        CHECK(st.sanitizedVotes == 4u, "expected 4 sanitized entries (players 2,3,4,5)");
+        CHECK(st.emptyTargetSuppressed == 3u, "expected 3 empty-target suppressions (players 1,2,5)");
+    }
+
+    // 4d. All alive majors have empty m_aPossibleTargets[p] and 0 valid votes -> must abort.
+    {
+        alignas(16) uint8_t r[0x220]{};
+        alignas(16) uint8_t tgt[kOffGovTargets + kMaxPlayers * kGovTargetStride]{};
+        auto* wp = reinterpret_cast<int32_t*>(r + kOffResWinPlayer);
+        int32_t idx[kMaxPlayers];
+        for (size_t i = 0; i < kMaxPlayers; ++i) idx[i] = -1;
+
+        // Dead slot 10 has targets, but alive majors 0..1 do not -> still must abort!
+        setPossTargets(tgt, 10, dummyData, 2);
+        *wp = 3;
+        const bool abort = PrepareCalcWinningPlayer(r, tgt, 4, idx, 0b11ULL);
+        CHECK(abort, "all alive majors lacking targets with 0 valid votes must abort");
+        CHECK(*wp == -1, "abort must set winningPlayer = -1");
+    }
+
+    // 4e. Zero alive majors and zero valid votes -> must abort (0x3C736E guard).
+    {
+        alignas(16) uint8_t r[0x220]{};
+        alignas(16) uint8_t tgt[kOffGovTargets + kMaxPlayers * kGovTargetStride]{};
+        auto* wp = reinterpret_cast<int32_t*>(r + kOffResWinPlayer);
+        int32_t idx[kMaxPlayers];
+        for (size_t i = 0; i < kMaxPlayers; ++i) idx[i] = -1;
+        setPossTargets(tgt, 0, dummyData, 2);
+        *wp = 2;
+        CHECK(PrepareCalcWinningPlayer(r, tgt, 4, idx, 0ULL), "0 alive majors & 0 valid votes must abort");
+        CHECK(*wp == -1, "0 alive majors abort must set winningPlayer = -1");
+    }
+
     if (g_failures != 0) {
         std::fprintf(stderr, "FAILED: %d failure(s)\n", g_failures);
         return 1;
