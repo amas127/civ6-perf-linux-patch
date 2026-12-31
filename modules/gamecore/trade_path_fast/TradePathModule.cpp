@@ -69,7 +69,7 @@ static constexpr size_t kOffPfLastChild   = 0x1c0; // void*
 static constexpr size_t kOffPfMovesOut    = 0x1c8; // int32_t
 static constexpr size_t kOffPfDidReset    = 0x1cc; // uint8_t
 
-static constexpr size_t kOffMapWidth      = 0x28;  // int32_t (verified in PlotGetIndex 0x05f2d0)
+static constexpr size_t kOffMapWidth      = civ6_xp2_abi::map::kWidth;  // int32_t (verified in PlotGetIndex 0x05f2d0)
 
 static Logger* g_log = nullptr;
 static bool g_cfgEnable = true;

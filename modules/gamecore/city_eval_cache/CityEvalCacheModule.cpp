@@ -24,6 +24,7 @@
 #include "HookAPI.h"
 #include "core/Module.h"
 #include "../GameCoreTargets.h"
+#include "civ6_xp2_abi/GameCoreXP2Rvas.h"
 #include "CityEvalCacheCore.h"
 
 #include <windows.h>
@@ -365,8 +366,8 @@ static int32_t __fastcall Detour_GetDistrictAdjacencyYield(void* mgrPtr, int32_t
                                  plotPtr, hypos, outContributors);
     }
 
-    const int32_t px = static_cast<int32_t>(*reinterpret_cast<const int16_t*>(static_cast<const uint8_t*>(plotPtr) + 0x28));
-    const int32_t py = static_cast<int32_t>(*reinterpret_cast<const int16_t*>(static_cast<const uint8_t*>(plotPtr) + 0x2a));
+    const int32_t px = static_cast<int32_t>(*reinterpret_cast<const int16_t*>(static_cast<const uint8_t*>(plotPtr) + civ6_xp2_abi::plot::kX));
+    const int32_t py = static_cast<int32_t>(*reinterpret_cast<const int16_t*>(static_cast<const uint8_t*>(plotPtr) + civ6_xp2_abi::plot::kY));
     uint32_t key32 = 0;
     if (__builtin_expect(!c->TryMakeCompactAdjKey(
             reinterpret_cast<uintptr_t>(mgrPtr), playerId,
@@ -826,8 +827,8 @@ static void EnsureCityCentersBuilt(RegionPlotCache* rc, const void* map) noexcep
         const uint16_t attrHandle = *reinterpret_cast<const uint16_t*>(p + kOffPlotAttrHandle);
         if (attrHandle == 0) continue;
         const int32_t pt[2] = {
-            static_cast<int32_t>(*reinterpret_cast<const int16_t*>(p + 0x28)),
-            static_cast<int32_t>(*reinterpret_cast<const int16_t*>(p + 0x2a))
+            static_cast<int32_t>(*reinterpret_cast<const int16_t*>(p + civ6_xp2_abi::plot::kX)),
+            static_cast<int32_t>(*reinterpret_cast<const int16_t*>(p + civ6_xp2_abi::plot::kY))
         };
         if (g_getCityAt(pt) != nullptr) {
             if (rc->cityCenterCount >= RegionPlotCache::kMaxCityCenters) {
@@ -954,8 +955,8 @@ static void __fastcall Detour_IterateNeighbors2(void* map, void* plot,
     int32_t* pMinDist = outStruct ? reinterpret_cast<int32_t*>(outStruct + 0x74) : nullptr;
     const int32_t savedMinDist = pMinDist ? *pMinDist : 0;
 
-    const int32_t cx = static_cast<int32_t>(*reinterpret_cast<const int16_t*>(static_cast<const uint8_t*>(plot) + 0x28));
-    const int32_t cy = static_cast<int32_t>(*reinterpret_cast<const int16_t*>(static_cast<const uint8_t*>(plot) + 0x2a));
+    const int32_t cx = static_cast<int32_t>(*reinterpret_cast<const int16_t*>(static_cast<const uint8_t*>(plot) + civ6_xp2_abi::plot::kX));
+    const int32_t cy = static_cast<int32_t>(*reinterpret_cast<const int16_t*>(static_cast<const uint8_t*>(plot) + civ6_xp2_abi::plot::kY));
     for (uint32_t i = 0; i < rc->cityCenterCount; ++i) {
         const CityCenterEntry& cc = rc->cityCenters[i];
         const int32_t d = g_getPlotDistance(map, cx, cy, cc.x, cc.y);
@@ -1159,7 +1160,7 @@ public:
         g_getPlotByCoord   = reinterpret_cast<FnGetPlotByCoord>(ctx.image.MutPtr(kPrologues[kP_CI_GetPlotByCoord].rva));
         g_loyaltyVtable    = ctx.image.Ptr(0x9c90b8, 8);
         g_settleVtable     = ctx.image.Ptr(0xa073c0, 8);
-        g_gameParamsGlobal = reinterpret_cast<const uint8_t* const*>(ctx.image.Ptr(0xb8aa70, 8));
+        g_gameParamsGlobal = reinterpret_cast<const uint8_t* const*>(ctx.image.Ptr(civ6_xp2_abi::rva::kGlobalParamsPtr, 8));
         if (ctx.mux->InstallExclusive(
                 ctx.image.MutPtr(kPrologues[kP_CI_IterateNeighbors].rva),
                 reinterpret_cast<void*>(&Detour_IterateNeighbors),

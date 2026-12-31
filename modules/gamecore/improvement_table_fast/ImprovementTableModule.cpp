@@ -15,6 +15,7 @@
 #include "HookAPI.h"
 #include "core/Module.h"
 #include "../GameCoreTargets.h"
+#include "civ6_xp2_abi/GameCoreXP2Rvas.h"
 #include "ImprovementTableCore.h"
 
 #include <atomic>
@@ -45,12 +46,12 @@ static constexpr const char* kMod = "ImprovementTableFast";
 
 // Verified RVAs (checked via GC_PROLOGUES / GC_RELS in VerifyTargets)
 static constexpr uintptr_t kRvaGetValidTerrains = 0x7d0fa0;
-static constexpr uintptr_t kRvaGetTerrains      = 0x7d19e0;
-static constexpr uintptr_t kRvaGetImprovements  = 0x7d0f20;
+static constexpr uintptr_t kRvaGetTerrains      = civ6_xp2_abi::rva::kDefsTerrains;
+static constexpr uintptr_t kRvaGetImprovements  = civ6_xp2_abi::rva::kDefsImprovements;
 static constexpr uintptr_t kRvaGetValidFeatures = 0x7d0f80;
-static constexpr uintptr_t kRvaGetFeatures      = 0x7d0ae0;
-static constexpr uintptr_t kRvaGetCivics        = 0x7d0620;
-static constexpr uintptr_t kRvaGetTechs         = 0x7d1960;
+static constexpr uintptr_t kRvaGetFeatures      = civ6_xp2_abi::rva::kDefsFeatures;
+static constexpr uintptr_t kRvaGetCivics        = civ6_xp2_abi::rva::kDefsCivics;
+static constexpr uintptr_t kRvaGetTechs         = civ6_xp2_abi::rva::kDefsTechnologies;
 static constexpr uintptr_t kRvaVtLoopSite       = 0x25b748;
 static constexpr uintptr_t kRvaCanHaveEpilogue  = 0x25b4c8;
 
@@ -68,8 +69,8 @@ static constexpr size_t kOffRowHasTechStr  = 0x38;
 static constexpr size_t kOffRowTechStr     = 0x40;
 static constexpr size_t kOffRowCivicObj    = 0x50;
 static constexpr size_t kOffRowTechObj     = 0x58;
-static constexpr size_t kOffPlayerCulture  = 0x6f0;
-static constexpr size_t kOffPlayerTechs    = 0x718;
+static constexpr size_t kOffPlayerCulture  = civ6_xp2_abi::player::kCulture;
+static constexpr size_t kOffPlayerTechs    = civ6_xp2_abi::player::kTechs;
 
 static Logger* g_log = nullptr;
 static bool g_cfgEnable = true;

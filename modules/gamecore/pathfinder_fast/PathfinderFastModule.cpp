@@ -170,8 +170,8 @@ struct ZocScopeGuard {
 
 // Returns true iff plot is proven to have NO enemy ZOC (so IsSlowedByZOC == 0 for all fromPlot/stackFull).
 inline bool CheckZocFastNoZoc(ZocSearchCache* zc, const void* toPlot, const ZocMetaKey& meta) noexcept {
-    const int32_t x = static_cast<int32_t>(*reinterpret_cast<const int16_t*>(static_cast<const uint8_t*>(toPlot) + 0x28));
-    const int32_t y = static_cast<int32_t>(*reinterpret_cast<const int16_t*>(static_cast<const uint8_t*>(toPlot) + 0x2a));
+    const int32_t x = static_cast<int32_t>(*reinterpret_cast<const int16_t*>(static_cast<const uint8_t*>(toPlot) + civ6_xp2_abi::plot::kX));
+    const int32_t y = static_cast<int32_t>(*reinterpret_cast<const int16_t*>(static_cast<const uint8_t*>(toPlot) + civ6_xp2_abi::plot::kY));
     const int32_t idx = zc->PlotIndex(x, y);
     if (__builtin_expect(idx < 0, 0)) return false;
 
@@ -280,10 +280,10 @@ static void __fastcall Detour_CrossingPortal(void* moveRules, void* stepInfo) {
     const auto* plotA = *reinterpret_cast<const uint8_t* const*>(si + 0x08);
     const auto* plotB = *reinterpret_cast<const uint8_t* const*>(si + 0x10);
     if (__builtin_expect(!plotA || !plotB, 0)) return;
-    const int32_t ax = static_cast<int32_t>(*reinterpret_cast<const int16_t*>(plotA + 0x28));
-    const int32_t ay = static_cast<int32_t>(*reinterpret_cast<const int16_t*>(plotA + 0x2a));
-    const int32_t bx = static_cast<int32_t>(*reinterpret_cast<const int16_t*>(plotB + 0x28));
-    const int32_t by = static_cast<int32_t>(*reinterpret_cast<const int16_t*>(plotB + 0x2a));
+    const int32_t ax = static_cast<int32_t>(*reinterpret_cast<const int16_t*>(plotA + civ6_xp2_abi::plot::kX));
+    const int32_t ay = static_cast<int32_t>(*reinterpret_cast<const int16_t*>(plotA + civ6_xp2_abi::plot::kY));
+    const int32_t bx = static_cast<int32_t>(*reinterpret_cast<const int16_t*>(plotB + civ6_xp2_abi::plot::kX));
+    const int32_t by = static_cast<int32_t>(*reinterpret_cast<const int16_t*>(plotB + civ6_xp2_abi::plot::kY));
     if (__builtin_expect(AreNonWrappedHexAdjacent(ax, ay, bx, by), 1)) {
         return;
     }

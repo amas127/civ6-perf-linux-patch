@@ -21,6 +21,8 @@
 #include "HookAPI.h"
 #include "core/Module.h"
 #include "../GameCoreTargets.h"
+#include "civ6_xp2_abi/GameCoreXP2Offsets.h"
+#include "civ6_xp2_abi/GameCoreXP2Rvas.h"
 #include "RulesTableCore.h"
 
 #include <windows.h>
@@ -76,12 +78,12 @@ typedef const uint8_t*(__fastcall* FnPlotGetCityAttr)(void* plot);
 
 static constexpr const char* kMod = "RulesTableFast";
 
-static constexpr uintptr_t kRvaGetBuildings          = 0x7d04e0;
+static constexpr uintptr_t kRvaGetBuildings          = civ6_xp2_abi::rva::kDefsBuildings;
 static constexpr uintptr_t kRvaGetBuildingXP2s       = 0x7d05a0;
-static constexpr uintptr_t kRvaGetDistricts          = 0x7d0920;
-static constexpr uintptr_t kRvaGetProjects           = 0x7d13e0;
+static constexpr uintptr_t kRvaGetDistricts          = civ6_xp2_abi::rva::kDefsDistricts;
+static constexpr uintptr_t kRvaGetProjects           = civ6_xp2_abi::rva::kDefsProjects;
 static constexpr uintptr_t kRvaGetExcludedAdj        = 0x7d0ac0;
-static constexpr uintptr_t kRvaGetUnitDefs           = 0x7d1b40;
+static constexpr uintptr_t kRvaGetUnitDefs           = civ6_xp2_abi::rva::kDefsUnits;
 
 static Logger* g_log = nullptr;
 static bool g_cfgEnable = true;
@@ -341,7 +343,7 @@ static int32_t __fastcall Detour_GetAmenitiesFromEntertainment(void* growth) {
     // 2. Direct scan of ONLY this city's 1..5 built districts (replaces ~40 HasDistrict calls!).
     uint8_t* const cityDistObj = thisCity + civ6_xp2_abi::city::kDistricts;
     const int32_t* const distIds = *reinterpret_cast<const int32_t* const*>(cityDistObj + 0x08);
-    const int32_t distIdCount = *reinterpret_cast<const int32_t*>(cityDistObj + 0x18);
+    const int32_t distIdCount = *reinterpret_cast<const int32_t*>(cityDistObj + civ6_xp2_abi::offsets::kOffCityDistCount);
     void* const playerDists = *reinterpret_cast<void* const*>(player + civ6_xp2_abi::player::kDistricts);
     uint64_t seenMask = 0;
     for (int32_t k = 0; k < distIdCount; ++k) {

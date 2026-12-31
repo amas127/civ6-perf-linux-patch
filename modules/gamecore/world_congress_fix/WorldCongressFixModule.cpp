@@ -13,6 +13,7 @@
 #include "HookAPI.h"
 #include "core/Module.h"
 #include "../GameCoreTargets.h"
+#include "civ6_xp2_abi/GameCoreXP2Rvas.h"
 #include "WorldCongressFixCore.h"
 
 #include <atomic>
@@ -32,7 +33,7 @@ typedef void*(__fastcall* FnGetPlayerMgr)();
 typedef int32_t(__fastcall* FnGetChosenTargetIndices)(const void* targetObj, int32_t* outIndices);
 
 static constexpr const char* kMod = "WorldCongressFix";
-static constexpr uintptr_t kRvaGetPlayerMgr = 0x305dc0;
+static constexpr uintptr_t kRvaGetPlayerMgr = civ6_xp2_abi::rva::kPlayerMgrGetInstance;
 
 static Logger* g_log = nullptr;
 static bool g_cfgEnable = true;

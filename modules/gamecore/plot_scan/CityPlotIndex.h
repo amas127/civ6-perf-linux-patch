@@ -21,6 +21,7 @@
 //
 // Zero static destructors (trivially destructible), zero OS threads.
 
+#include "civ6_xp2_abi/GameCoreXP2Abi.h"
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -29,12 +30,12 @@
 namespace civ6perf::gamecore {
 
 struct CityPlotIndexConfig {
-    size_t plotStride = 0x50;
-    size_t offPlotAttrHandle = 0x4e;
-    size_t attrPoolStride = 0x28;
-    size_t offAttrPoolData = 0x08;
-    size_t offAttrCityId = 0x0c;
-    size_t offAttrOwner = 0x1c;
+    size_t plotStride        = civ6_xp2_abi::plot::kStride;
+    size_t offPlotAttrHandle = civ6_xp2_abi::plot::kAttrHandle;
+    size_t attrPoolStride    = civ6_xp2_abi::city_attr::kPoolStride;
+    size_t offAttrPoolData   = civ6_xp2_abi::city_attr::kPoolDataOff;
+    size_t offAttrCityId     = civ6_xp2_abi::city_attr::kCityId;
+    size_t offAttrOwner      = civ6_xp2_abi::city_attr::kOwner;
 };
 
 struct CityPlotIndex {
@@ -94,7 +95,7 @@ struct CityPlotIndex {
 
     // Called under exclusive lock (or single-threaded) when Plot::EditCityAttributes or
     // Plot::ClearCityAttributes runs.
-    void MarkPlotDirtyPtr(const void* plotPtr, size_t plotStride = 0x50) noexcept {
+    void MarkPlotDirtyPtr(const void* plotPtr, size_t plotStride = civ6_xp2_abi::plot::kStride) noexcept {
         if (!built || !plotPtr || !plotsPtr || plotCount == 0) return;
         const auto p = reinterpret_cast<uintptr_t>(plotPtr);
         const auto base = reinterpret_cast<uintptr_t>(plotsPtr);
