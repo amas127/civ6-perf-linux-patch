@@ -153,10 +153,12 @@ TEST_CASE("GameCoreTargets includes verified CoastalLowland siblings and HasCivi
     constexpr size_t kNumPrologues = sizeof(kPrologues) / sizeof(kPrologues[0]);
     constexpr size_t kNumSites = sizeof(kSites) / sizeof(kSites[0]);
     constexpr size_t kNumRels = sizeof(kRels) / sizeof(kRels[0]);
-    CHECK(kNumPrologues == 123u);
+    CHECK(kNumPrologues == 125u);
     CHECK(kNumSites == 39u);
     CHECK(kNumRels == 52u);
-    CHECK(kNumPrologues + kNumSites + kNumRels == 214u);
+    CHECK(kNumPrologues + kNumSites + kNumRels == 216u);
+    CHECK(kPrologues[kP_ST_DirtySetClear].rva == 0x180e70u);
+    CHECK(kPrologues[kP_ST_DirtySetErase].rva == 0x98bf40u);
 
     CHECK(kPrologues[kP_CL_GetCoastalLowLand].rva == 0x738e70u);
     CHECK(kPrologues[kP_CL_GetCoastalLowLand].len == 33u);

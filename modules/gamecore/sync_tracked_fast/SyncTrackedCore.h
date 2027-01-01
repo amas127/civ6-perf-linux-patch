@@ -14,13 +14,12 @@
 //   fields (+0xa8, +0xd0, +0xf8) trigger 7-8 redundant RB-tree traversals per node.
 //
 // Optimization (100% behavior-preserving, AffectsSavedGames=0):
-//   - Lock-free 2-way set-associative per-thread side-cache (2048 sets x 2 ways = 4096 entries;
-//     each 64-byte set fits in one CPU cache line).
-//   - Guarded by a 1024-bucket atomic owner-destruction version table updated on
-//     SyncObject::~SyncObject (0x995830), PLUS exact owner->_Myhead (+0x38) match and
-//     owner->_Mysize (+0x40) >= minSize (>= 1) check.
-//   - Strictly impossible to return a stale hit on ABA reuse of owner/field/head or on any
-//     unexpected dirtyFields_.clear().
+//   - Lock-free 4-way set-associative per-thread side-cache (2048 sets x 4 ways = 8192 entries;
+//     each 128-byte set fits in two CPU cache lines).
+//   - Guarded by a 1024-bucket atomic owner version table bumped on SyncObject::~SyncObject
+//     (0x995830), std::set<TrackedField*>::clear (0x180e70), and ::erase (0x98bf40), PLUS
+//     exact owner->_Myhead (+0x38) match, owner->_Mysize (+0x40) >= minSize check with
+//     stale-shrink eviction, and O(1) root-key verification when _Mysize == 1.
 //   - Zero global heap allocations, zero locks, zero atexit destructors.
 
 #include <atomic>
@@ -64,6 +63,10 @@ public:
         versions_[Bucket(owner)].fetch_add(1, std::memory_order_release);
     }
 
+    inline void OnOwnerCleared(uint64_t owner) noexcept {
+        versions_[Bucket(owner)].fetch_add(1, std::memory_order_release);
+    }
+
 private:
     std::atomic<uint64_t> versions_[kBuckets]{};
 };
@@ -85,6 +88,15 @@ inline bool RbTreeContains(const void* headPtr, uint64_t key) noexcept {
         ++guard;
     }
     return false;
+}
+
+// O(1) exact check for singleton RB-tree (curSize == 1): head->parent is the unique node.
+inline bool RbTreeSingletonMatches(const void* headPtr, uint64_t key) noexcept {
+    if (!headPtr) return false;
+    const auto* head = static_cast<const uint8_t*>(headPtr);
+    const auto* root = *reinterpret_cast<const uint8_t* const*>(head + 0x08);
+    if (!root || root[0x19] != 0) return false;
+    return *reinterpret_cast<const uint64_t*>(root + 0x20) == key;
 }
 
 // Lock-free 4-way set-associative per-thread dirty-field cache (8192 entries, 256 KiB,
@@ -138,7 +150,13 @@ public:
         for (size_t w = 0; w < kWays; ++w) {
             const Entry& e = s.way[w];
             if (e.field == field && e.owner == owner && e.head == head &&
-                e.ownerVer == ownerVer && curSize >= e.minSize) {
+                e.ownerVer == ownerVer) {
+                if (__builtin_expect(curSize < e.minSize, 0)) {
+                    // Set shrunk below size at insert time: entry is stale; evict it so it
+                    // cannot falsely match later if curSize grows back >= minSize.
+                    s.way[w].field = 0;
+                    return false;
+                }
                 if (w > 0) {
                     // Promote to MRU way 0 so hot fields hit on the first check.
                     Entry hit = s.way[w];
@@ -149,6 +167,16 @@ public:
             }
         }
         return false;
+    }
+
+    inline void Evict(uint64_t field, uint64_t owner) noexcept {
+        if (field == 0) return;
+        Set& s = sets_[SetIndex(field)];
+        for (size_t w = 0; w < kWays; ++w) {
+            if (s.way[w].field == field && s.way[w].owner == owner) {
+                s.way[w].field = 0;
+            }
+        }
     }
 
     inline void Insert(uint64_t field, uint64_t owner, uint64_t head,

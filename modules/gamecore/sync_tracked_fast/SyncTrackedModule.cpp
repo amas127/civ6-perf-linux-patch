@@ -36,6 +36,8 @@ typedef void*(__fastcall* FnTrackedEdit)(void* field);
 typedef void(__fastcall* FnTrackedSetInt)(void* field, const uint32_t* valPtr);
 typedef void(__fastcall* FnTrackedSetBool)(void* field, const uint8_t* valPtr);
 typedef void(__fastcall* FnSyncObjectDtor)(void* owner);
+typedef void(__fastcall* FnDirtySetClear)(void* setPtr);
+typedef void*(__fastcall* FnDirtySetErase)(void* setPtr, void* retIter, void* first, void* last);
 
 static constexpr const char* kMod = "SyncTrackedFast";
 static constexpr size_t kOffFieldOwner  = 0x08;
@@ -57,6 +59,8 @@ static FnTrackedSetInt  g_origTrackedSetInt = nullptr;
 static FnTrackedSetInt  g_origTrackedSetInt2 = nullptr;
 static FnTrackedSetBool g_origTrackedSetBool = nullptr;
 static FnSyncObjectDtor g_origSyncObjectDtor = nullptr;
+static FnDirtySetClear  g_origDirtySetClear = nullptr;
+static FnDirtySetErase  g_origDirtySetErase = nullptr;
 
 // Trivially destructible globals (zero atexit destructors).
 static OwnerVersionTable g_versions{};
@@ -119,11 +123,20 @@ inline bool CheckHitAndOptionalVerify(TrackedDirtyCache* cache, void* field, voi
         return false;
     }
 
+    // O(1) exact defense-in-depth check when only 1 field is dirty: catches any unannounced
+    // clear() + reinsert of a different field even if cleared outside our hooks.
+    if (outSize == 1 &&
+        __builtin_expect(!RbTreeSingletonMatches(reinterpret_cast<const void*>(outHead), fieldAddr), 0)) {
+        cache->Evict(fieldAddr, ownerAddr);
+        return false;
+    }
+
     if (__builtin_expect(g_verifyRemaining.load(std::memory_order_relaxed) > 0, 0)) {
         if (ConsumeVerifyBudget()) {
             g_stats.verifyChecked.fetch_add(1, std::memory_order_relaxed);
             if (!RbTreeContains(reinterpret_cast<const void*>(outHead), fieldAddr)) {
                 g_stats.verifyMismatches.fetch_add(1, std::memory_order_relaxed);
+                cache->Evict(fieldAddr, ownerAddr);
                 return false;  // Fall through to vanilla insert on mismatch.
             }
         }
@@ -260,6 +273,21 @@ static void __fastcall Detour_SyncObjectDtor(void* owner) {
     g_versions.OnOwnerDestroyed(addr);
 }
 
+static void __fastcall Detour_DirtySetClear(void* setPtr) {
+    const uint64_t ownerAddr = reinterpret_cast<uint64_t>(setPtr) - kOffOwnerHead;
+    g_versions.OnOwnerCleared(ownerAddr);
+    g_origDirtySetClear(setPtr);
+    g_versions.OnOwnerCleared(ownerAddr);
+}
+
+static void* __fastcall Detour_DirtySetErase(void* setPtr, void* retIter, void* first, void* last) {
+    const uint64_t ownerAddr = reinterpret_cast<uint64_t>(setPtr) - kOffOwnerHead;
+    g_versions.OnOwnerCleared(ownerAddr);
+    void* ret = g_origDirtySetErase(setPtr, retIter, first, last);
+    g_versions.OnOwnerCleared(ownerAddr);
+    return ret;
+}
+
 // ==================== Module Registration ====================
 
 class SyncTrackedModule final : public IPerfModule {
@@ -294,6 +322,8 @@ public:
             kP_ST_TrackedSetInt2,
             kP_ST_TrackedSetBool,
             kP_ST_SyncObjectDtor,
+            kP_ST_DirtySetClear,
+            kP_ST_DirtySetErase,
         };
         for (PrologueId pid : pids) {
             VerifyPrologue(ctx.image, pid, &failed);
@@ -330,6 +360,10 @@ public:
 
         if (!hook(kP_ST_SyncObjectDtor, reinterpret_cast<void*>(&Detour_SyncObjectDtor),
                   reinterpret_cast<void**>(&g_origSyncObjectDtor)) ||
+            !hook(kP_ST_DirtySetClear, reinterpret_cast<void*>(&Detour_DirtySetClear),
+                  reinterpret_cast<void**>(&g_origDirtySetClear)) ||
+            !hook(kP_ST_DirtySetErase, reinterpret_cast<void*>(&Detour_DirtySetErase),
+                  reinterpret_cast<void**>(&g_origDirtySetErase)) ||
             !hook(kP_ST_TrackedEdit, reinterpret_cast<void*>(&Detour_TrackedFieldEdit),
                   reinterpret_cast<void**>(&g_origTrackedEdit)) ||
             !hook(kP_ST_TrackedSetInt, reinterpret_cast<void*>(&Detour_TrackedSetInt),
@@ -347,7 +381,7 @@ public:
         g_active.store(true, std::memory_order_release);
 
         char buf[128];
-        snprintf(buf, sizeof buf, "active (4 TrackedField hooks + SyncObjectDtor, Verify=%d)", g_cfgVerify);
+        snprintf(buf, sizeof buf, "active (4 TrackedField hooks + Dtor/Clear/Erase, Verify=%d)", g_cfgVerify);
         detail = buf;
         return ModuleStatus::Active;
     }

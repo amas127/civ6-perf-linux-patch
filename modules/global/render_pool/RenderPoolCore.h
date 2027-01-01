@@ -56,6 +56,43 @@ static_assert(offsetof(CommandStreamFields, invArr) == 0x80, "invArr offset");
 static_assert(offsetof(CommandStreamFields, invCount) == 0x88, "invCount offset");
 static_assert(offsetof(CommandStreamFields, invCap) == 0x8c, "invCap offset");
 
+// Exact layout of Firaxis DX12 unrolled-block transient list (verified in 0x9757c0 ChunkPush & 0x975670 DescPush).
+struct TransientListBlock {
+    TransientListBlock* next;   // +0x00
+    TransientListBlock* prev;   // +0x08
+    uint32_t            count;  // +0x10 (entries in this block)
+    uint32_t            pad14;  // +0x14
+    uint64_t            pad18;  // +0x18
+};
+static_assert(sizeof(TransientListBlock) == 0x20, "TransientListBlock size");
+static_assert(offsetof(TransientListBlock, count) == 0x10, "TransientListBlock::count offset");
+
+struct TransientListHeader {
+    TransientListBlock* freeList;    // +0x00
+    TransientListBlock* head;        // +0x08
+    TransientListBlock* tail;        // +0x10
+    uint32_t            totalCount;  // +0x18
+    uint32_t            tailIdx;     // +0x1c (1..72 for chunks, 1..36 for descs)
+};
+static_assert(sizeof(TransientListHeader) == 0x20, "TransientListHeader size");
+static_assert(offsetof(TransientListHeader, totalCount) == 0x18, "TransientListHeader::totalCount offset");
+static_assert(offsetof(TransientListHeader, tailIdx) == 0x1c, "TransientListHeader::tailIdx offset");
+
+// Rolls back the most recently pushed tail slot when still within the same block (tailIdx > 1)
+// and preserving at least chunk #0 (totalCount > 1). Prevents leaving uninitialized/null entries
+// or desyncing gChunksList vs gDescsList if a push or GPU map fails during pre-allocation.
+inline bool TransientListRollbackOne(TransientListHeader* list) noexcept {
+    if (!list || !list->tail || list->totalCount <= 1 || list->tailIdx <= 1) {
+        return false;
+    }
+    --list->totalCount;
+    --list->tailIdx;
+    if (list->tail->count > 0) {
+        --list->tail->count;
+    }
+    return true;
+}
+
 inline size_t AlignUp16(size_t n) {
     return (n + 15u) & ~size_t(15u);
 }
@@ -134,11 +171,16 @@ inline bool GrowStagingMemory(CommandStreamFields* cs, uint32_t newCap,
         std::memcpy(newBase, oldBase, used);
     }
 
-    const intptr_t delta = reinterpret_cast<intptr_t>(newBase) - reinterpret_cast<intptr_t>(oldBase);
-    if (cs->invArr && cs->invCount > 0) {
+    if (oldBase && cs->memCap > 0 && cs->invArr && cs->invCount > 0) {
+        const uintptr_t oldLo = reinterpret_cast<uintptr_t>(oldBase);
+        const uintptr_t oldHi = oldLo + static_cast<uintptr_t>(cs->memCap);
+        const intptr_t delta = reinterpret_cast<intptr_t>(newBase) - reinterpret_cast<intptr_t>(oldBase);
         for (uint32_t i = 0; i < cs->invCount; ++i) {
-            cs->invArr[i].dataPtr = reinterpret_cast<uint8_t*>(
-                reinterpret_cast<intptr_t>(cs->invArr[i].dataPtr) + delta);
+            const uintptr_t p = reinterpret_cast<uintptr_t>(cs->invArr[i].dataPtr);
+            if (p >= oldLo && p < oldHi) {
+                cs->invArr[i].dataPtr = reinterpret_cast<uint8_t*>(
+                    reinterpret_cast<intptr_t>(cs->invArr[i].dataPtr) + delta);
+            }
         }
     }
 

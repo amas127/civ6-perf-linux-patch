@@ -139,12 +139,77 @@ static void TestGrowStagingMemoryRelocatesPointers() {
     std::printf("[PASS] TestGrowStagingMemoryRelocatesPointers\n");
 }
 
+static void TestGrowStagingMemoryBoundsSafety() {
+    TrackedHeap heap;
+    auto alloc = [&](size_t n) { return heap.Alloc(n); };
+    auto dealloc = [&](void* p) { heap.Free(p); };
+
+    uint8_t externalBuf[64]{};
+    CommandStreamFields cs{};
+    assert(GrowInvocationArray(&cs, 16, alloc, dealloc));
+
+    // Case 1: oldBase == nullptr with pre-existing invCount > 0 (e.g. external/null dataPtr).
+    // Growing staging memory for the first time MUST NOT shift pointers by newBase - nullptr!
+    cs.invCount = 2;
+    cs.invArr[0].dataPtr = nullptr;
+    cs.invArr[1].dataPtr = externalBuf + 16;
+    assert(GrowStagingMemory(&cs, 1024, alloc, dealloc));
+    assert(cs.invArr[0].dataPtr == nullptr);
+    assert(cs.invArr[1].dataPtr == externalBuf + 16);
+
+    // Case 2: Mixed in-buffer, nullptr, and external dataPtr on subsequent grow.
+    uint8_t* staged = cs.memCur;
+    std::memset(staged, 0x5A, 32);
+    cs.memCur += 32;
+    cs.invArr[2].dataPtr = staged;
+    cs.invCount = 3;
+
+    assert(GrowStagingMemory(&cs, 4096, alloc, dealloc));
+    assert(cs.invArr[0].dataPtr == nullptr);
+    assert(cs.invArr[1].dataPtr == externalBuf + 16);
+    assert(cs.invArr[2].dataPtr == cs.memBase);
+    for (size_t k = 0; k < 32; ++k) {
+        assert(cs.invArr[2].dataPtr[k] == 0x5A);
+    }
+
+    dealloc(cs.memBase);
+    dealloc(cs.invArr);
+    assert(heap.allocs == heap.frees);
+    std::printf("[PASS] TestGrowStagingMemoryBoundsSafety\n");
+}
+
+static void TestTransientListRollback() {
+    TransientListBlock block{};
+    block.count = 1;
+    TransientListHeader list{};
+    list.head = &block;
+    list.tail = &block;
+    list.totalCount = 1;
+    list.tailIdx = 1;
+
+    // Must never roll back chunk #0 (totalCount <= 1 or tailIdx <= 1).
+    assert(!TransientListRollbackOne(nullptr));
+    assert(!TransientListRollbackOne(&list));
+    assert(list.totalCount == 1 && list.tailIdx == 1 && block.count == 1);
+
+    // Simulate pushing chunk #1 then rolling it back on GPU create/map failure.
+    list.totalCount = 2;
+    list.tailIdx = 2;
+    block.count = 2;
+    assert(TransientListRollbackOne(&list));
+    assert(list.totalCount == 1 && list.tailIdx == 1 && block.count == 1);
+    assert(!TransientListRollbackOne(&list));
+    std::printf("[PASS] TestTransientListRollback\n");
+}
+
 }  // namespace
 
 int main() {
     TestSizingPolicies();
     TestGrowInvocationArrayPreservesEntries();
     TestGrowStagingMemoryRelocatesPointers();
+    TestGrowStagingMemoryBoundsSafety();
+    TestTransientListRollback();
     std::printf("ALL RenderPoolFast tests passed.\n");
     return 0;
 }

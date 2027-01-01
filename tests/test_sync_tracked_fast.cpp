@@ -172,6 +172,45 @@ static void TestAbaDestructionAndClearSafety() {
     assert(versions.Version(owner) == v1);
     assert(cache.Lookup(fieldB, owner, reinterpret_cast<uint64_t>(&dirty.head), dirty.size, v1));
 
+    // 7. Regression test: dirtyFields_.clear() followed by inserting a DIFFERENT field
+    //    (same owner, same head, curSize >= minSize) MUST NOT false-hit stale fieldA!
+    dirty.Clear();
+    dirty.Insert(fieldA);
+    cache.Insert(fieldA, owner, reinterpret_cast<uint64_t>(&dirty.head), dirty.size, v1);
+    assert(cache.Lookup(fieldA, owner, reinterpret_cast<uint64_t>(&dirty.head), dirty.size, v1));
+    assert(RbTreeSingletonMatches(&dirty.head, fieldA));
+
+    // 7a. Hooked clear() bumps owner version (sound for ANY size >= 1).
+    versions.OnOwnerCleared(owner);
+    dirty.Clear();
+    dirty.Insert(fieldB);
+    dirty.Insert(fieldC);
+    const uint32_t v2 = versions.Version(owner);
+    assert(v2 != v1);
+    assert(!cache.Lookup(fieldA, owner, reinterpret_cast<uint64_t>(&dirty.head), dirty.size, v2));
+
+    // 7b. Defense-in-depth for unannounced clear() + insert(otherField) at size == 1:
+    //     RbTreeSingletonMatches rejects fieldA even if ownerVer was unchanged.
+    dirty.Clear();
+    dirty.Insert(fieldA);
+    cache.Insert(fieldA, owner, reinterpret_cast<uint64_t>(&dirty.head), dirty.size, v2);
+    dirty.Clear();
+    dirty.Insert(fieldB);
+    assert(!RbTreeSingletonMatches(&dirty.head, fieldA));
+    assert(RbTreeSingletonMatches(&dirty.head, fieldB));
+
+    // 7c. Stale-shrink eviction: if curSize < minSize is observed on Lookup, the stale entry
+    //     is evicted so growing curSize back >= minSize later cannot resurrect a false hit.
+    dirty.Clear();
+    dirty.Insert(fieldA);
+    dirty.Insert(fieldB);
+    cache.Insert(fieldB, owner, reinterpret_cast<uint64_t>(&dirty.head), dirty.size /*2*/, v2);
+    dirty.Clear();
+    dirty.Insert(fieldC);  // curSize == 1 < minSize (2)
+    assert(!cache.Lookup(fieldB, owner, reinterpret_cast<uint64_t>(&dirty.head), dirty.size, v2));
+    dirty.Insert(fieldA);  // curSize == 2 >= minSize (2), but fieldB was evicted!
+    assert(!cache.Lookup(fieldB, owner, reinterpret_cast<uint64_t>(&dirty.head), dirty.size, v2));
+
     std::printf("[PASS] TestAbaDestructionAndClearSafety\n");
 }
 

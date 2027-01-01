@@ -50,6 +50,7 @@ static constexpr uint32_t kTransientChunkBytes = 0x200000;  // 2 MiB per frame-s
 
 static Logger* g_log = nullptr;
 static bool g_isDx12 = false;
+static bool g_isWine = false;
 
 static FnCmdStreamCtor g_origCmdStreamCtor = nullptr;
 static FnUpdateSubMem g_origUpdateSubMem = nullptr;
@@ -159,12 +160,51 @@ static void __fastcall Detour_TransientPoolInit() {
         return;
     }
 
+    // DX12 transient pool pre-allocation targets vkd3d-proton's vkAllocateMemory+vkMapMemory
+    // stalls under Linux/Proton. On native Windows with AMD's DX12 UMD (amdxc64.dll, e.g.
+    // Ryzen iGPU / hybrid UMA adapters), upfront 36 MiB upload-heap pre-allocation can crash
+    // inside amdxc64.dll — keep vanilla's chunk #0 while preserving CommandStream pre-sizing.
+    if (!g_isWine && GetModuleHandleW(L"amdxc64.dll") != nullptr) {
+        InterlockedExchange(&g_transientPreallocated, 1);
+        if (g_log) {
+            g_log->ModuleFileLine(
+                kMod, "native Windows amdxc64.dll detected: skipping DX12 transient pool pre-allocation (keeping vanilla 1 chunk)");
+        }
+        return;
+    }
+
+    auto* chunksList = static_cast<TransientListHeader*>(g_dx12ChunksList);
+    auto* descsList = static_cast<TransientListHeader*>(g_dx12DescsList);
+    if (!chunksList || !descsList || chunksList->totalCount != 1 || descsList->totalCount != 1) {
+        if (g_log) {
+            g_log->ModuleFileLine(
+                kMod, "skipping DX12 transient pool pre-allocation (unexpected list counts: chunks=%u descs=%u)",
+                chunksList ? chunksList->totalCount : 0u,
+                descsList ? descsList->totalCount : 0u);
+        }
+        return;
+    }
+
     int added = 0;
     for (int i = 1; i < g_cfgTransientChunks; ++i) {
         void* chunk = g_fnChunkPush(g_dx12ChunksList, g_dx12PoolAlloc);
+        if (!chunk) break;
         void* desc = g_fnDescPush(g_dx12DescsList, g_dx12PoolAlloc);
-        if (!chunk || !desc) break;
+        if (!desc) {
+            TransientListRollbackOne(chunksList);
+            break;
+        }
         uint8_t* ptr = g_fnGpuCreate(chunk, desc, kTransientChunkBytes, 0);
+        if (!ptr) {
+            TransientListRollbackOne(chunksList);
+            TransientListRollbackOne(descsList);
+            if (g_log) {
+                g_log->ModuleFileLine(
+                    kMod, "DX12 transient chunk #%d GPU map returned null; rolled back and stopping at %d chunks",
+                    i, 1 + added);
+            }
+            break;
+        }
         *reinterpret_cast<uint8_t**>(static_cast<uint8_t*>(chunk) + 0x28) = ptr;
         *reinterpret_cast<uint8_t**>(static_cast<uint8_t*>(chunk) + 0x30) = ptr;
         ++added;
@@ -222,6 +262,7 @@ public:
 
     ModuleStatus Install(ModuleContext& ctx, std::string& detail) override {
         g_log = ctx.log;
+        g_isWine = ctx.isWine;
         const RangeRef* r = g_isDx12 ? kTargetsDX12.r : kTargetsDX11.r;
 
         g_fnEngineAlloc = reinterpret_cast<FnEngineAlloc>(ctx.image.MutPtr(r[kR_EngineAlloc].rva));
